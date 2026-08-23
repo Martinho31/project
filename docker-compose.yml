@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: dispatch
+      POSTGRES_PASSWORD: dispatch
+      POSTGRES_DB: dispatch
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dispatch -d dispatch"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valhalla:
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+    ports:
+      - "8002:8002"
+    volumes:
+      - valhalla_tiles:/custom_files
+    environment:
+      # Points at an OSM extract for the fleet's operating region — this repo
+      # does not ship one. Building tiles from an extract is an operational
+      # step, not something ValhallaRouteProvider's tests depend on (they run
+      # against a mocked HTTP transport; see tests/routing/test_valhalla_provider.py).
+      # A Midwest .osm.pbf extract (e.g. from Geofabrik) is a reasonable start.
+      tile_urls: ""
+      use_tiles_ignore_pbf: "False"
+
+volumes:
+  pgdata:
+  valhalla_tiles:

@@ -1,0 +1,146 @@
+# Truck Dispatch Optimizer — Shadow-Mode MVP
+
+Decision core for an asset-based carrier's dispatch: a batch min-cost solver over
+a legally-simulated HOS feasibility oracle, run in shadow mode alongside human
+dispatchers. See `docs/dispatch-architecture-v2.md` for the full design and
+`docs/DECISIONS.md` for every parameter choice, default, and place this build
+diverges from or extends that document.
+
+Built milestone by milestone per the build prompt; each milestone stops at a
+gate for review. Current status: **Milestone 0 (skeleton + domain model) complete.**
+
+## Setup
+
+```
+python -m venv .venv
+.venv\Scripts\activate          # Windows
+source .venv/bin/activate       # macOS/Linux
+pip install -e ".[dev]"
+
+docker compose up -d            # Postgres 16
+alembic upgrade head
+python -m dispatch.seed.generate --days 1 --loads-per-day 150
+
+pytest -q                       # or: make test
+```
+
+Copy `example.env` to `.env` and adjust `DATABASE_URL` if you're not using the
+default docker-compose credentials.
+
+### If Docker isn't available
+
+`scripts/devdb.py` runs a real embedded PostgreSQL 16 as a plain user process
+(via the `pgserver` PyPI package) — no admin rights, no Docker. It exists only
+because this environment couldn't complete an unattended Docker Desktop
+install (it requires an interactive UAC prompt). It is **not** part of the
+shipped stack; delete it once Docker is available. Usage:
+
+```
+python scripts/devdb.py .devdb
+# prints DEVDB_URI=postgresql://... — export it as DATABASE_URL and proceed as above
+```
+
+## Project layout
+
+```
+src/dispatch/
+  config.py           settings (env-driven, one place for every tunable)
+  db/
+    base.py            SQLAlchemy engine/session/Base
+    models/            one module per domain area (assets, hos, loads, assignments, audit, reference, telemetry)
+  seed/
+    midwest.py          synthetic Midwest city/KMA footprint
+    generate.py          deterministic fleet + load generator
+alembic/                migrations (0001 = full Milestone 0 schema)
+tests/                  model round-trip tests (Milestone 1+ adds the HOS golden suite, solver tests, etc.)
+docs/
+  dispatch-architecture-v2.md   the spec
+  erd.md                        entity-relationship diagram
+  DECISIONS.md                  parameter choices, assumed defaults, and disagreements
+```
+
+## Cost model (Milestone 3)
+
+`dispatch/cost/` prices a trip Milestones 1 (HOS) and 2 (routing) already
+simulated — it never calls `simulate_trip` or a `RouteProvider` itself. Eight
+terms (architecture §5), each a small pure function in `model.py`, assembled
+by `compute_cost_breakdown()` into a dict whose values sum exactly to the
+total (no floats for money, ever — invariant 5). Every dollar-weight lives in
+`config.py`'s `CostWeights`, each with a comment on the business question it
+encodes, so a non-engineer can find and argue about them without reading
+code. `explain_cost(breakdown, label)` prints (and returns) a readable dollar
+breakdown; run `python scripts/cost_explain_demo.py` to see one.
+
+## Solver and dispatch cycle (Milestone 4)
+
+`dispatch/solver/` is the whole loop from architecture §2: `supply.py` +
+`demand.py` (DB-touching builders), `feasibility.py` (`evaluate_pair` — wires
+HOS simulation + routing + cost pricing together for one pair; structural
+checks like equipment/endorsement/team run first and never touch HOS or
+routing), `matching.py` (`solve_assignment` — the min-cost flow, with "leave
+uncovered" and "leave idle" as real priced options), and `cycle.py`
+(`run_dispatch_cycle` — orchestrates all of it and persists to
+`dispatch_runs`/`dispatch_decisions`/TENTATIVE `assignments`).
+
+**Known gap:** the 150-units-x-500-loads-under-2-seconds latency gate is not
+met (measured p50 ≈ 6.1s). Full writeup, what was tried, and why, is in
+`docs/DECISIONS.md` — not hidden. `python scripts/solver_latency_benchmark.py`
+reproduces the measurement (seed 150 units / 500 loads first).
+
+## Shadow mode (Milestone 5)
+
+`dispatch/shadow/` runs the loop for real: `runner.py` (`run_forever` — the
+scheduled 60-second loop), `replay.py` (`replay_day`/`replay_week` — rerun
+the cycle over historical dates already in the DB), `overrides.py` (CSV
+ingest for dispatcher overrides), `report.py` (`build_disagreement_report` —
+the highest-value output per architecture §12: solver's pick vs. human's
+pick, dollar delta, and the solver's stated reason), and `metrics.py`
+(coverage rate, infeasibility rate by reason, projected empty-mile %, solver
+latency).
+
+Run the gate demo (seeds a week with the default 60-unit fleet, replays it,
+fabricates a few synthetic overrides since a fresh seed has no real
+dispatcher history, and prints the disagreement report):
+
+```
+make shadow-replay
+```
+
+**Real finding from running it**, not hidden: coverage rate comes out low
+and declines across the replayed week (6.2% → 3.2%). This traces to a genuine
+gap, not a solver defect — `build_demand` never excludes a load once its
+pickup window has passed, and nothing marks `Load.status` covered after a
+TENTATIVE assignment (in scope for a later milestone), so the same loads
+pile up as "still NEW" every cycle. The infeasibility-by-reason breakdown
+worked exactly as architecture §12 predicts, though: `EQUIPMENT_MISMATCH`
+at ~41% is a real, actionable signal about the seeded fleet's dry-van/reefer
+mix. Full detail in `docs/DECISIONS.md`.
+
+## Swapping providers later
+
+- **ELD**: `EldProvider` interface (Milestone 1) will wrap HOS clock + position
+  reads. The MVP ships a stub that reads/writes `hos_clocks` directly; a real
+  integration (Samsara, Motive, Omnitracs) implements the same interface and
+  is a config change, not a rewrite.
+- **Routing**: `RouteProvider` interface (`dispatch/routing/provider.py`) has
+  `ValhallaRouteProvider` (Docker, truck costing, `/sources_to_targets` matrix
+  endpoint) and `StubRouteProvider` (haversine × 1.25 at a fixed speed —
+  what every offline test runs against). `CachedRouteProvider` wraps either
+  one with the four-layer cache from architecture §9 (haversine prefilter →
+  H3-cell lookup → one batch call for misses); run
+  `python scripts/routing_cache_demo.py` to see the hit rate warm up across
+  simulated dispatch cycles. **Valhalla mileage is for planning only** —
+  carriers bill on PC\*MILER practical miles, and this codebase never assumes
+  the two are the same number; picking a billing mileage source of truth is a
+  separate, later decision. Standing up a real Valhalla instance requires
+  building routing tiles from an OSM extract (see `docker-compose.yml`) —
+  that's an operational step outside this milestone's automated tests, which
+  exercise `ValhallaRouteProvider`'s request/response handling against a
+  mocked HTTP transport instead.
+
+## Non-negotiable invariants
+
+See the build prompt / `docs/DECISIONS.md` for the full list. The two that
+would need the strongest argument to change: HOS is *simulated*, never
+filtered by a boolean; and assignment is *batch* (min-cost flow), never a
+greedy per-load loop.

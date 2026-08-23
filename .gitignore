@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.env
+.env.local
+dispatch.db
+*.log
+.DS_Store
+.idea/
+.vscode/
+.devdb/
