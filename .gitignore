@@ -14,3 +14,4 @@ dispatch.db
 .idea/
 .vscode/
 .devdb/
+.worktrees/
