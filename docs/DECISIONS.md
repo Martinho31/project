@@ -308,3 +308,36 @@ usage data shows whether it matters at the fleet's actual geographic spread.
 - Installed GNU Make (`ezwinports.make` via winget) since Windows has no
   native `make`, so the `Makefile` in the Definition of Done actually runs
   here.
+
+## Database platform: Supabase (2026-08-23)
+
+Switched the project's Postgres from a locally-run instance
+(docker-compose's `postgres` service, or `scripts/devdb.py`'s embedded
+fallback) to a hosted **Supabase** Postgres project, per explicit user
+request alongside the multi-tenancy scope pivot (see the section above).
+Rationale and what changed:
+
+- Nothing in the schema or ORM layer is Supabase-specific — it's vanilla
+  Postgres underneath (ARRAY, JSONB, CHECK constraints all supported), so
+  this was a connection-string change, not a schema or code change.
+  `DATABASE_URL` now points at Supabase's **Session pooler** endpoint (port
+  5432 via `*.pooler.supabase.com`) rather than Transaction pooler (port
+  6543 — pgbouncer transaction mode, which doesn't reliably support the
+  session-level behavior Alembic's DDL relies on) or the raw Direct
+  connection (IPv6-only, which most networks including this one can't reach
+  without an add-on).
+- `docker-compose.yml`'s `postgres` service was removed entirely (Valhalla's
+  service is unaffected — Supabase has no routing-tile equivalent).
+- `scripts/devdb.py` (the embedded, no-Docker, no-admin Postgres fallback
+  built earlier in this project for a machine that couldn't complete a
+  Docker Desktop install) is kept, but demoted from "primary local dev path"
+  to "fully-offline fallback only" — normal development now targets the
+  hosted Supabase project.
+- Real credentials live only in each developer's local `.env` (gitignored);
+  `example.env` documents the expected URI shape with placeholders, not a
+  real connection string.
+- Noted as relevant to a **future** sub-project, not acted on now: Supabase
+  also offers managed Auth, which could substantially reduce the scope of
+  the accounts/auth sub-project on the SaaS roadmap (see the multi-tenancy
+  section above for the full list of deferred sub-projects). Not decided or
+  built — just worth remembering when that sub-project is scoped.

@@ -11,29 +11,39 @@ gate for review. Current status: **Milestone 0 (skeleton + domain model) complet
 
 ## Setup
 
+Database: a hosted [Supabase](https://supabase.com) Postgres project, not a
+local/Dockerized Postgres. Create a free project at
+supabase.com/dashboard, then from **Project Settings → Database →
+Connection string** copy the **Session pooler** URI (not the Transaction
+pooler on port 6543 — that mode doesn't support the session-level features
+Alembic's DDL needs; not the raw Direct connection either, since that's
+IPv6-only and most networks are IPv4-only).
+
 ```
 python -m venv .venv
 .venv\Scripts\activate          # Windows
 source .venv/bin/activate       # macOS/Linux
 pip install -e ".[dev]"
 
-docker compose up -d            # Postgres 16
+cp example.env .env             # then paste your Supabase connection string into DATABASE_URL
 alembic upgrade head
 python -m dispatch.seed.generate --days 1 --loads-per-day 150
 
 pytest -q                       # or: make test
 ```
 
-Copy `example.env` to `.env` and adjust `DATABASE_URL` if you're not using the
-default docker-compose credentials.
+`docker-compose.yml` no longer runs Postgres — only Valhalla (routing), which
+has no Supabase equivalent. See `example.env` for the exact `DATABASE_URL`
+format expected.
 
-### If Docker isn't available
+### Fully-offline fallback (no network / no Supabase project)
 
-`scripts/devdb.py` runs a real embedded PostgreSQL 16 as a plain user process
-(via the `pgserver` PyPI package) — no admin rights, no Docker. It exists only
-because this environment couldn't complete an unattended Docker Desktop
-install (it requires an interactive UAC prompt). It is **not** part of the
-shipped stack; delete it once Docker is available. Usage:
+`scripts/devdb.py` runs a real embedded PostgreSQL as a plain user process
+(via the `pgserver` PyPI package) — no admin rights, no Docker, no network.
+It predates the move to Supabase (originally a workaround for this machine's
+failed Docker Desktop install) and is kept as a fallback for fully offline
+work only — normal development should use the hosted Supabase project above.
+Usage:
 
 ```
 python scripts/devdb.py .devdb

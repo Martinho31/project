@@ -1,20 +1,8 @@
+# Postgres is no longer run locally via this file — the project uses a
+# hosted Supabase Postgres project instead (see example.env and README.md's
+# Setup section). This file now only stands up Valhalla, which has no
+# Supabase equivalent and still needs a local/self-hosted instance.
 services:
-  postgres:
-    image: postgres:16
-    environment:
-      POSTGRES_USER: dispatch
-      POSTGRES_PASSWORD: dispatch
-      POSTGRES_DB: dispatch
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dispatch -d dispatch"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   valhalla:
     image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
     ports:
@@ -31,5 +19,4 @@ services:
       use_tiles_ignore_pbf: "False"
 
 volumes:
-  pgdata:
   valhalla_tiles:
