@@ -13,23 +13,34 @@ from dispatch.solver.types import DemandLoad, StopInfo
 
 
 def build_demand(
-    session: Session, now: datetime, horizon_end: datetime, uncovered_cost_fallback_pct_of_revenue: int = 115
+    session: Session, organization_id: int, now: datetime, horizon_end: datetime,
+    uncovered_cost_fallback_pct_of_revenue: int = 115,
 ) -> list[DemandLoad]:
     """`uncovered_cost_fallback_pct_of_revenue` mirrors
     Settings.uncovered_load_cost_fallback_pct_of_revenue — passed explicitly
     rather than imported, so this module's only coupling is to the DB
     session, not to global config."""
-    loads = session.scalars(select(Load).where(Load.status == LoadStatus.NEW)).all()
+    loads = session.scalars(
+        select(Load).where(Load.organization_id == organization_id, Load.status == LoadStatus.NEW)
+    ).all()
     if not loads:
         return []
 
     load_ids = [load.id for load in loads]
     requirements_by_load = {
         req.load_id: req
-        for req in session.scalars(select(LoadRequirement).where(LoadRequirement.load_id.in_(load_ids)))
+        for req in session.scalars(
+            select(LoadRequirement).where(
+                LoadRequirement.load_id.in_(load_ids), LoadRequirement.organization_id == organization_id
+            )
+        )
     }
     stops_by_load: dict[int, list[Stop]] = {}
-    for stop in session.scalars(select(Stop).where(Stop.load_id.in_(load_ids)).order_by(Stop.load_id, Stop.sequence)):
+    for stop in session.scalars(
+        select(Stop)
+        .where(Stop.load_id.in_(load_ids), Stop.organization_id == organization_id)
+        .order_by(Stop.load_id, Stop.sequence)
+    ):
         stops_by_load.setdefault(stop.load_id, []).append(stop)
 
     demand_loads: list[DemandLoad] = []
