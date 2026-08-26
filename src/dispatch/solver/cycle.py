@@ -39,6 +39,7 @@ class CycleResult:
 
 def run_dispatch_cycle(
     session: Session,
+    organization_id: int,
     route_provider: RouteProvider,
     now: datetime,
     horizon_hours: int = 12,
@@ -50,8 +51,8 @@ def run_dispatch_cycle(
     weights = weights or CostWeights()
     horizon_end = now + timedelta(hours=horizon_hours)
 
-    supply_units = build_supply(session, now, horizon_end)
-    demand_loads = build_demand(session, now, horizon_end)
+    supply_units = build_supply(session, organization_id, now, horizon_end)
+    demand_loads = build_demand(session, organization_id, now, horizon_end)
 
     start = time.perf_counter()
 
@@ -80,8 +81,8 @@ def run_dispatch_cycle(
     solver_ms = round((time.perf_counter() - start) * 1000)
 
     run = DispatchRun(
-        ran_at=now, horizon_end=horizon_end, n_units=len(supply_units), n_loads=len(demand_loads),
-        solver_ms=solver_ms, total_cost_cents=result.total_cost_cents, mode=mode,
+        organization_id=organization_id, ran_at=now, horizon_end=horizon_end, n_units=len(supply_units),
+        n_loads=len(demand_loads), solver_ms=solver_ms, total_cost_cents=result.total_cost_cents, mode=mode,
     )
     session.add(run)
     session.flush()
@@ -90,8 +91,8 @@ def run_dispatch_cycle(
     for e in evaluations:
         session.add(
             DispatchDecision(
-                run_id=run.id, load_id=e.load_id, power_unit_id=e.power_unit_id, feasible=e.feasible,
-                infeasibility_reason=e.infeasibility_reason, cost_cents=e.cost_cents,
+                organization_id=organization_id, run_id=run.id, load_id=e.load_id, power_unit_id=e.power_unit_id,
+                feasible=e.feasible, infeasibility_reason=e.infeasibility_reason, cost_cents=e.cost_cents,
                 cost_breakdown=e.cost_breakdown, chosen=(e.power_unit_id, e.load_id) in chosen_pairs,
                 deadhead_miles=e.deadhead_miles, loaded_miles=e.loaded_miles,
             )
@@ -101,8 +102,8 @@ def run_dispatch_cycle(
         pair_cost = pair_costs[(power_unit_id, load_id)]
         session.add(
             Assignment(
-                load_id=load_id, power_unit_id=power_unit_id, state=AssignmentState.TENTATIVE,
-                planned_cost_cents=pair_cost, created_by="SOLVER", created_at=now,
+                organization_id=organization_id, load_id=load_id, power_unit_id=power_unit_id,
+                state=AssignmentState.TENTATIVE, planned_cost_cents=pair_cost, created_by="SOLVER", created_at=now,
             )
         )
 
