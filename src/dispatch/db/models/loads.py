@@ -2,7 +2,7 @@
 A two-stop load is just the common case, not a special-cased shape."""
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, String, Enum as SAEnum
+from sqlalchemy import ForeignKey, String, UniqueConstraint, Enum as SAEnum
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -12,10 +12,12 @@ from dispatch.db.models.enums import AppointmentType, EquipmentType, LoadStatus,
 
 class Load(Base):
     __tablename__ = "loads"
+    __table_args__ = (UniqueConstraint("organization_id", "reference_number", name="uq_loads_org_reference_number"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     customer_id: Mapped[int | None]
-    reference_number: Mapped[str] = mapped_column(unique=True)
+    reference_number: Mapped[str]
     status: Mapped[LoadStatus] = mapped_column(SAEnum(LoadStatus, native_enum=False), default=LoadStatus.NEW)
     revenue_cents: Mapped[int]
     # Price of NOT covering the load — the Ø-row cost in the solver's matrix (§6.1).
@@ -28,6 +30,7 @@ class Stop(Base):
     __tablename__ = "stops"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     load_id: Mapped[int] = mapped_column(ForeignKey("loads.id"))
     sequence: Mapped[int]
     stop_type: Mapped[StopType] = mapped_column(SAEnum(StopType, native_enum=False))
@@ -50,6 +53,7 @@ class LoadRequirement(Base):
     __tablename__ = "load_requirements"
 
     load_id: Mapped[int] = mapped_column(ForeignKey("loads.id"), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     equipment_type: Mapped[EquipmentType] = mapped_column(SAEnum(EquipmentType, native_enum=False))
     min_length_ft: Mapped[int]
     max_weight_lb: Mapped[int]

@@ -18,6 +18,7 @@ class Assignment(Base):
     __tablename__ = "assignments"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     load_id: Mapped[int] = mapped_column(ForeignKey("loads.id"))
     power_unit_id: Mapped[int] = mapped_column(ForeignKey("power_units.id"))
     state: Mapped[AssignmentState] = mapped_column(
@@ -35,6 +36,7 @@ class AssignmentStop(Base):
 
     assignment_id: Mapped[int] = mapped_column(ForeignKey("assignments.id"), primary_key=True)
     stop_id: Mapped[int] = mapped_column(ForeignKey("stops.id"), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     planned_arrival: Mapped[datetime]
     planned_departure: Mapped[datetime]
     actual_arrival: Mapped[datetime | None]

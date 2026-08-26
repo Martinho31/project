@@ -23,23 +23,24 @@ from dispatch.db.models.reference import FacilityDwellStats, MarketValue
 from dispatch.db.models.telemetry import Position
 
 
-def test_asset_split_round_trip(sqlite_session):
+def test_asset_split_round_trip(sqlite_session, org_id):
     """Driver, tractor, trailer are separate rows; a power unit ties them
     together with an array of driver ids so team ops are expressible."""
     driver1 = Driver(
-        cdl_number="CDL-1", domicile_lat=44.98, domicile_lon=-93.27,
+        organization_id=org_id, cdl_number="CDL-1", domicile_lat=44.98, domicile_lon=-93.27,
         pay_type=DriverPayType.PER_MILE, pay_rate_cents=60, endorsements=["HAZMAT"],
     )
     driver2 = Driver(
-        cdl_number="CDL-2", domicile_lat=44.98, domicile_lon=-93.27,
+        organization_id=org_id, cdl_number="CDL-2", domicile_lat=44.98, domicile_lon=-93.27,
         pay_type=DriverPayType.PER_MILE, pay_rate_cents=58, endorsements=[],
     )
-    tractor = Tractor(unit_number="T-1", cost_per_mile_cents=65)
-    trailer = Trailer(unit_number="R-1", equipment_type=EquipmentType.REEFER, length_ft=53, max_weight_lb=44000)
+    tractor = Tractor(organization_id=org_id, unit_number="T-1", cost_per_mile_cents=65)
+    trailer = Trailer(organization_id=org_id, unit_number="R-1", equipment_type=EquipmentType.REEFER, length_ft=53, max_weight_lb=44000)
     sqlite_session.add_all([driver1, driver2, tractor, trailer])
     sqlite_session.flush()
 
     team_unit = PowerUnit(
+        organization_id=org_id,
         tractor_id=tractor.id,
         trailer_id=trailer.id,
         driver_ids=[driver1.id, driver2.id],
@@ -54,16 +55,33 @@ def test_asset_split_round_trip(sqlite_session):
     assert sqlite_session.get(Trailer, trailer.id).equipment_type == EquipmentType.REEFER
 
 
-def test_load_is_a_stop_sequence_not_a_pair(sqlite_session):
+def test_same_cdl_number_is_allowed_across_different_organizations(sqlite_session, make_organization):
+    """Proves the multi-tenancy design's composite UNIQUE(organization_id,
+    cdl_number) actually replaced the old globally-unique constraint — two
+    tenants each seeding a driver named CDL-100000 (as dispatch.seed.generate
+    would with the same rng_seed) must not collide."""
+    org_a = make_organization("Org A")
+    org_b = make_organization("Org B")
+    driver_a = Driver(organization_id=org_a, cdl_number="CDL-100000", domicile_lat=0, domicile_lon=0, pay_type=DriverPayType.PER_MILE, pay_rate_cents=60, endorsements=[])
+    driver_b = Driver(organization_id=org_b, cdl_number="CDL-100000", domicile_lat=0, domicile_lon=0, pay_type=DriverPayType.PER_MILE, pay_rate_cents=60, endorsements=[])
+    sqlite_session.add_all([driver_a, driver_b])
+    sqlite_session.commit()  # must not raise IntegrityError
+
+    assert sqlite_session.get(Driver, driver_a.id).cdl_number == "CDL-100000"
+    assert sqlite_session.get(Driver, driver_b.id).cdl_number == "CDL-100000"
+
+
+def test_load_is_a_stop_sequence_not_a_pair(sqlite_session, org_id):
     """A load with 2 pickups + 1 delivery must round-trip as three ordered
     stops, not collapse to origin/destination."""
-    facility_a = Facility(name="A", lat=41.0, lon=-91.0)
-    facility_b = Facility(name="B", lat=42.0, lon=-90.0)
-    facility_c = Facility(name="C", lat=43.0, lon=-89.0)
+    facility_a = Facility(organization_id=org_id, name="A", lat=41.0, lon=-91.0)
+    facility_b = Facility(organization_id=org_id, name="B", lat=42.0, lon=-90.0)
+    facility_c = Facility(organization_id=org_id, name="C", lat=43.0, lon=-89.0)
     sqlite_session.add_all([facility_a, facility_b, facility_c])
     sqlite_session.flush()
 
     load = Load(
+        organization_id=org_id,
         reference_number="L-TEST-0001",
         status=LoadStatus.NEW,
         revenue_cents=150000,
@@ -75,7 +93,7 @@ def test_load_is_a_stop_sequence_not_a_pair(sqlite_session):
 
     sqlite_session.add(
         LoadRequirement(
-            load_id=load.id, equipment_type=EquipmentType.DRY_VAN,
+            organization_id=org_id, load_id=load.id, equipment_type=EquipmentType.DRY_VAN,
             min_length_ft=53, max_weight_lb=44000, required_endorsements=[], team_required=False,
         )
     )
@@ -85,7 +103,7 @@ def test_load_is_a_stop_sequence_not_a_pair(sqlite_session):
     ):
         sqlite_session.add(
             Stop(
-                load_id=load.id, sequence=seq, stop_type=stop_type, facility_id=facility.id,
+                organization_id=org_id, load_id=load.id, sequence=seq, stop_type=stop_type, facility_id=facility.id,
                 lat=facility.lat, lon=facility.lon, appointment_type=AppointmentType.WINDOW,
                 window_start=now, window_end=now, service_time_minutes=45, weight_lb=20000, driver_load=False,
             )
@@ -98,9 +116,9 @@ def test_load_is_a_stop_sequence_not_a_pair(sqlite_session):
     assert req.equipment_type == EquipmentType.DRY_VAN
 
 
-def test_hos_clock_round_trip(sqlite_session):
+def test_hos_clock_round_trip(sqlite_session, org_id):
     driver = Driver(
-        cdl_number="CDL-3", domicile_lat=0, domicile_lon=0,
+        organization_id=org_id, cdl_number="CDL-3", domicile_lat=0, domicile_lon=0,
         pay_type=DriverPayType.HOURLY, pay_rate_cents=2500, endorsements=[],
     )
     sqlite_session.add(driver)
@@ -108,6 +126,7 @@ def test_hos_clock_round_trip(sqlite_session):
 
     sqlite_session.add(
         HosClock(
+            organization_id=org_id,
             driver_id=driver.id,
             drive_seconds_remaining=39600,
             window_seconds_remaining=50400,
@@ -125,24 +144,24 @@ def test_hos_clock_round_trip(sqlite_session):
     assert clock.current_duty_status == DutyStatus.OFF
 
 
-def test_dispatch_decision_logs_infeasible_and_feasible_pairs(sqlite_session):
+def test_dispatch_decision_logs_infeasible_and_feasible_pairs(sqlite_session, org_id):
     """Invariant 4: every considered pair is logged, feasible or not, with a
     cost breakdown — this is the shadow-mode dataset, not debug logging."""
-    tractor = Tractor(unit_number="T-9", cost_per_mile_cents=60)
-    trailer = Trailer(unit_number="R-9", equipment_type=EquipmentType.DRY_VAN, length_ft=53, max_weight_lb=44000)
+    tractor = Tractor(organization_id=org_id, unit_number="T-9", cost_per_mile_cents=60)
+    trailer = Trailer(organization_id=org_id, unit_number="R-9", equipment_type=EquipmentType.DRY_VAN, length_ft=53, max_weight_lb=44000)
     driver = Driver(
-        cdl_number="CDL-9", domicile_lat=0, domicile_lon=0,
+        organization_id=org_id, cdl_number="CDL-9", domicile_lat=0, domicile_lon=0,
         pay_type=DriverPayType.PER_MILE, pay_rate_cents=60, endorsements=[],
     )
     sqlite_session.add_all([tractor, trailer, driver])
     sqlite_session.flush()
-    unit = PowerUnit(tractor_id=tractor.id, trailer_id=trailer.id, driver_ids=[driver.id], effective_from=datetime.now(timezone.utc))
-    load = Load(reference_number="L-TEST-0002", status=LoadStatus.NEW, revenue_cents=100000, purchased_transport_cost_cents=115000, created_at=datetime.now(timezone.utc))
+    unit = PowerUnit(organization_id=org_id, tractor_id=tractor.id, trailer_id=trailer.id, driver_ids=[driver.id], effective_from=datetime.now(timezone.utc))
+    load = Load(organization_id=org_id, reference_number="L-TEST-0002", status=LoadStatus.NEW, revenue_cents=100000, purchased_transport_cost_cents=115000, created_at=datetime.now(timezone.utc))
     sqlite_session.add_all([unit, load])
     sqlite_session.flush()
 
     run = DispatchRun(
-        ran_at=datetime.now(timezone.utc), horizon_end=datetime.now(timezone.utc),
+        organization_id=org_id, ran_at=datetime.now(timezone.utc), horizon_end=datetime.now(timezone.utc),
         n_units=1, n_loads=1, solver_ms=5, total_cost_cents=41200, mode=DispatchRunMode.SHADOW,
     )
     sqlite_session.add(run)
@@ -153,14 +172,14 @@ def test_dispatch_decision_logs_infeasible_and_feasible_pairs(sqlite_session):
 
     sqlite_session.add(
         DispatchDecision(
-            run_id=run.id, load_id=load.id, power_unit_id=unit.id,
+            organization_id=org_id, run_id=run.id, load_id=load.id, power_unit_id=unit.id,
             feasible=True, infeasibility_reason=None, cost_cents=41200,
             cost_breakdown=breakdown, chosen=True,
         )
     )
     sqlite_session.add(
         DispatcherOverride(
-            run_id=run.id, load_id=load.id, solver_unit_id=unit.id, human_unit_id=None,
+            organization_id=org_id, run_id=run.id, load_id=load.id, solver_unit_id=unit.id, human_unit_id=None,
             reason_code="CUSTOMER_PREFERENCE", notes="test", created_at=datetime.now(timezone.utc),
         )
     )
@@ -171,20 +190,20 @@ def test_dispatch_decision_logs_infeasible_and_feasible_pairs(sqlite_session):
     assert decision.cost_breakdown == breakdown
 
 
-def test_assignment_state_defaults_tentative_and_stays_uncommitted(sqlite_session):
+def test_assignment_state_defaults_tentative_and_stays_uncommitted(sqlite_session, org_id):
     """MVP is read-only w.r.t. operations (invariant 7): assignments produced
     in shadow mode default to TENTATIVE and are never auto-committed."""
-    tractor = Tractor(unit_number="T-5", cost_per_mile_cents=60)
-    driver = Driver(cdl_number="CDL-5", domicile_lat=0, domicile_lon=0, pay_type=DriverPayType.PER_MILE, pay_rate_cents=60, endorsements=[])
+    tractor = Tractor(organization_id=org_id, unit_number="T-5", cost_per_mile_cents=60)
+    driver = Driver(organization_id=org_id, cdl_number="CDL-5", domicile_lat=0, domicile_lon=0, pay_type=DriverPayType.PER_MILE, pay_rate_cents=60, endorsements=[])
     sqlite_session.add_all([tractor, driver])
     sqlite_session.flush()
-    unit = PowerUnit(tractor_id=tractor.id, driver_ids=[driver.id], effective_from=datetime.now(timezone.utc))
-    load = Load(reference_number="L-TEST-0003", status=LoadStatus.NEW, revenue_cents=100000, created_at=datetime.now(timezone.utc))
+    unit = PowerUnit(organization_id=org_id, tractor_id=tractor.id, driver_ids=[driver.id], effective_from=datetime.now(timezone.utc))
+    load = Load(organization_id=org_id, reference_number="L-TEST-0003", status=LoadStatus.NEW, revenue_cents=100000, created_at=datetime.now(timezone.utc))
     sqlite_session.add_all([unit, load])
     sqlite_session.flush()
 
     assignment = Assignment(
-        load_id=load.id, power_unit_id=unit.id, planned_cost_cents=50000,
+        organization_id=org_id, load_id=load.id, power_unit_id=unit.id, planned_cost_cents=50000,
         created_by="SOLVER", created_at=datetime.now(timezone.utc),
     )
     sqlite_session.add(assignment)
@@ -195,18 +214,18 @@ def test_assignment_state_defaults_tentative_and_stays_uncommitted(sqlite_sessio
     assert fetched.committed_at is None
 
 
-def test_reference_and_telemetry_tables_round_trip(sqlite_session):
-    facility = Facility(name="Test Yard", lat=41.5, lon=-90.5)
+def test_reference_and_telemetry_tables_round_trip(sqlite_session, org_id):
+    facility = Facility(organization_id=org_id, name="Test Yard", lat=41.5, lon=-90.5)
     sqlite_session.add(facility)
     sqlite_session.flush()
 
-    tractor = Tractor(unit_number="T-7", cost_per_mile_cents=60)
+    tractor = Tractor(organization_id=org_id, unit_number="T-7", cost_per_mile_cents=60)
     sqlite_session.add(tractor)
     sqlite_session.flush()
 
-    sqlite_session.add(FacilityDwellStats(facility_id=facility.id, day_of_week=2, hour_bucket=14, p50_minutes=90, p90_minutes=180, sample_size=12))
+    sqlite_session.add(FacilityDwellStats(organization_id=org_id, facility_id=facility.id, day_of_week=2, hour_bucket=14, p50_minutes=90, p90_minutes=180, sample_size=12))
     sqlite_session.add(MarketValue(kma_code="MSP", as_of_date=date.today(), value_index=105, source="hand_set_seed_v1"))
-    sqlite_session.add(Position(tractor_id=tractor.id, recorded_at=datetime.now(timezone.utc), lat=41.5, lon=-90.5, speed_mph=62.0, heading=180.0, odometer=123456))
+    sqlite_session.add(Position(organization_id=org_id, tractor_id=tractor.id, recorded_at=datetime.now(timezone.utc), lat=41.5, lon=-90.5, speed_mph=62.0, heading=180.0, odometer=123456))
     sqlite_session.commit()
 
     assert sqlite_session.query(FacilityDwellStats).count() == 1

@@ -7,7 +7,7 @@ the schema depends on), so this fixture swaps in JSON-backed equivalents only
 for the columns SQLite cannot represent, purely so the round-trip test can run
 without a live Postgres instance.
 """
-from datetime import timezone
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import create_engine
@@ -17,6 +17,7 @@ from sqlalchemy.types import DateTime, JSON, TypeDecorator
 
 from dispatch.db.base import Base
 from dispatch.db import models  # noqa: F401 — populates Base.metadata
+from dispatch.db.models.tenancy import Organization
 
 
 class _UTCDateTime(TypeDecorator):
@@ -54,3 +55,24 @@ def sqlite_session():
         yield session
     finally:
         session.close()
+
+
+@pytest.fixture()
+def make_organization(sqlite_session):
+    """Factory fixture for tests that need one or more tenants: call with a
+    name to create a new organization, get back its id. Use directly for
+    cross-tenant-leak tests that need two or more organizations; use `org_id`
+    below for tests that only need a single tenant to exist."""
+
+    def _make(name: str) -> int:
+        org = Organization(name=name, created_at=datetime.now(timezone.utc))
+        sqlite_session.add(org)
+        sqlite_session.commit()
+        return org.id
+
+    return _make
+
+
+@pytest.fixture()
+def org_id(make_organization):
+    return make_organization("Test Org")

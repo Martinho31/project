@@ -16,6 +16,7 @@ class DispatchRun(Base):
     __tablename__ = "dispatch_runs"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     ran_at: Mapped[datetime]
     horizon_end: Mapped[datetime]
     n_units: Mapped[int]
@@ -29,6 +30,7 @@ class DispatchDecision(Base):
     __tablename__ = "dispatch_decisions"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("dispatch_runs.id"))
     load_id: Mapped[int] = mapped_column(ForeignKey("loads.id"))
     power_unit_id: Mapped[int] = mapped_column(ForeignKey("power_units.id"))
@@ -50,6 +52,7 @@ class DispatcherOverride(Base):
     __tablename__ = "dispatcher_overrides"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("dispatch_runs.id"))
     load_id: Mapped[int] = mapped_column(ForeignKey("loads.id"))
     solver_unit_id: Mapped[int | None] = mapped_column(ForeignKey("power_units.id"))

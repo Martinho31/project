@@ -5,10 +5,15 @@ driver, and a power unit is the tuple that actually supplies capacity.
 `Facility` is not in the architecture doc's §8 schema, but `stops.facility_id`
 and `facility_dwell_stats.facility_id` both reference it, so it must exist for
 referential integrity. Recorded in DECISIONS.md as an addition.
+
+Every table here is tenant-owned (multi-tenancy design,
+docs/superpowers/specs/2026-08-23-multi-tenancy-design.md): `organization_id`
+is required, and what used to be globally-unique identifiers (`cdl_number`,
+`unit_number`) are now unique per tenant instead.
 """
 from datetime import datetime
 
-from sqlalchemy import BigInteger, ForeignKey, String, Enum as SAEnum
+from sqlalchemy import BigInteger, ForeignKey, String, UniqueConstraint, Enum as SAEnum
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -23,9 +28,11 @@ from dispatch.db.models.enums import (
 
 class Driver(Base):
     __tablename__ = "drivers"
+    __table_args__ = (UniqueConstraint("organization_id", "cdl_number", name="uq_drivers_org_cdl_number"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    cdl_number: Mapped[str] = mapped_column(unique=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    cdl_number: Mapped[str]
     domicile_lat: Mapped[float]
     domicile_lon: Mapped[float]
     pay_type: Mapped[DriverPayType] = mapped_column(SAEnum(DriverPayType, native_enum=False))
@@ -38,9 +45,11 @@ class Driver(Base):
 
 class Tractor(Base):
     __tablename__ = "tractors"
+    __table_args__ = (UniqueConstraint("organization_id", "unit_number", name="uq_tractors_org_unit_number"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    unit_number: Mapped[str] = mapped_column(unique=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    unit_number: Mapped[str]
     eld_device_id: Mapped[str | None]
     vin: Mapped[str | None]
     cost_per_mile_cents: Mapped[int]
@@ -49,9 +58,11 @@ class Tractor(Base):
 
 class Trailer(Base):
     __tablename__ = "trailers"
+    __table_args__ = (UniqueConstraint("organization_id", "unit_number", name="uq_trailers_org_unit_number"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    unit_number: Mapped[str] = mapped_column(unique=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
+    unit_number: Mapped[str]
     equipment_type: Mapped[EquipmentType] = mapped_column(SAEnum(EquipmentType, native_enum=False))
     length_ft: Mapped[int]
     max_weight_lb: Mapped[int]
@@ -72,6 +83,7 @@ class PowerUnit(Base):
     __tablename__ = "power_units"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     tractor_id: Mapped[int] = mapped_column(ForeignKey("tractors.id"))
     trailer_id: Mapped[int | None] = mapped_column(ForeignKey("trailers.id"))
     driver_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger))
@@ -87,6 +99,7 @@ class Facility(Base):
     __tablename__ = "facilities"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     name: Mapped[str]
     lat: Mapped[float]
     lon: Mapped[float]

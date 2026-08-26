@@ -16,6 +16,7 @@ class Position(Base):
 
     tractor_id: Mapped[int] = mapped_column(ForeignKey("tractors.id"), primary_key=True)
     recorded_at: Mapped[datetime] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id"), index=True)
     lat: Mapped[float]
     lon: Mapped[float]
     speed_mph: Mapped[float]
