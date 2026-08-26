@@ -12,6 +12,22 @@ from dispatch.shadow.metrics import (
     solver_latency_ms,
 )
 
+
+def test_coverage_rate_is_none_when_run_belongs_to_a_different_organization(sqlite_session, make_organization):
+    """Finding 2 regression: before the fix, a run_id belonging to a different
+    (but real, non-zero-load) organization made the .scalar() lookup return
+    None, `or 0` coerced that to total_loads == 0, and the function fabricated
+    a 1.0 (100%) coverage rate instead of signaling "no data for this org"
+    like its sibling metric functions do."""
+    org_a = make_organization("Org A")
+    org_b = make_organization("Org B")
+    run = _make_run(sqlite_session, org_a, n_loads=5)
+    sqlite_session.add(DispatchDecision(organization_id=org_a, run_id=run.id, load_id=1, power_unit_id=1, feasible=True, cost_cents=100, cost_breakdown={"a": 100}, chosen=True))
+    sqlite_session.commit()
+
+    assert coverage_rate(sqlite_session, org_b, run.id) is None
+    assert coverage_rate(sqlite_session, org_a, run.id) == 1 / 5
+
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
@@ -101,3 +117,5 @@ def test_metrics_are_scoped_to_the_given_organization_even_if_run_id_matches_ano
     assert solver_latency_ms(sqlite_session, org_a, run.id) == 99
     assert infeasibility_rate_by_reason(sqlite_session, org_b, run.id) == {}
     assert infeasibility_rate_by_reason(sqlite_session, org_a, run.id) == {"ENDORSEMENT": 1.0}
+    assert coverage_rate(sqlite_session, org_b, run.id) is None
+    assert coverage_rate(sqlite_session, org_a, run.id) == 0.0

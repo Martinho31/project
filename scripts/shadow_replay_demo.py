@@ -83,9 +83,10 @@ def main() -> None:
         for r in results:
             m = build_run_metrics(session, organization_id, r.run_id)
             empty_mile = f"{m.empty_mile_pct:.1%}" if m.empty_mile_pct is not None else "n/a"
+            coverage = f"{m.coverage_rate:.1%}" if m.coverage_rate is not None else "n/a"
             print(
                 f"  run {r.run_id}: units={r.n_units} loads={r.n_loads} "
-                f"covered={len(r.assignments)} coverage={m.coverage_rate:.1%} "
+                f"covered={len(r.assignments)} coverage={coverage} "
                 f"empty_mile={empty_mile} solver_ms={m.solver_ms} "
                 f"infeasibility={m.infeasibility_rate_by_reason}"
             )

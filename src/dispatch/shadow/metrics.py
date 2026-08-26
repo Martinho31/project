@@ -34,13 +34,17 @@ def infeasibility_rate_by_reason(session: Session, organization_id: int, run_id:
     return {reason.value: count / total for reason, count in rows}
 
 
-def coverage_rate(session: Session, organization_id: int, run_id: int) -> float:
+def coverage_rate(session: Session, organization_id: int, run_id: int) -> float | None:
     total_loads = (
         session.query(DispatchRun.n_loads)
         .filter(DispatchRun.organization_id == organization_id, DispatchRun.id == run_id)
         .scalar()
-        or 0
     )
+    if total_loads is None:
+        # No DispatchRun row for this (organization_id, run_id) pair — either
+        # the run doesn't exist, or it belongs to a different organization.
+        # Don't fabricate 100% coverage for data we can't see (Finding 2).
+        return None
     if total_loads == 0:
         return 1.0
     covered = (
@@ -79,7 +83,7 @@ def solver_latency_ms(session: Session, organization_id: int, run_id: int) -> in
 @dataclass(frozen=True)
 class RunMetrics:
     run_id: int
-    coverage_rate: float
+    coverage_rate: float | None
     empty_mile_pct: float | None
     solver_ms: int | None
     infeasibility_rate_by_reason: dict[str, float]
