@@ -159,5 +159,11 @@ def _project_free_state(
     trailer = session.scalar(
         select(Trailer).where(Trailer.id == power_unit.trailer_id, Trailer.organization_id == organization_id)
     )
+    if trailer is None:
+        # Only reachable via a cross-tenant data inconsistency (a power_unit
+        # whose trailer_id points at a trailer in another org) — build_supply
+        # shouldn't construct that state, but fail closed with a clear error
+        # instead of a bare AttributeError deep in the solver (Finding 5).
+        raise ValueError(f"trailer {power_unit.trailer_id} not found for organization {organization_id}")
     location = LatLon(trailer.current_lat, trailer.current_lon) if trailer.current_lat is not None else LatLon(0.0, 0.0)
     return now, location

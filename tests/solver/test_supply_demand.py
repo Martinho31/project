@@ -7,8 +7,10 @@ from dispatch.db.models.assets import Driver, Facility, PowerUnit, Tractor, Trai
 from dispatch.db.models.enums import AppointmentType, DriverPayType, DriverStatus, DutyStatus, EquipmentType, LoadStatus, SleeperSplitState, StopType
 from dispatch.db.models.hos import HosClock
 from dispatch.db.models.loads import Load, LoadRequirement, Stop
+import pytest
+
 from dispatch.solver.demand import build_demand
-from dispatch.solver.supply import build_supply
+from dispatch.solver.supply import build_supply, _project_free_state
 
 NOW = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)
 
@@ -74,6 +76,26 @@ def test_build_supply_never_returns_a_power_unit_belonging_to_another_organizati
     power_unit_ids = {su.power_unit_id for su in supply_a}
     assert power_unit_ids == {unit_a.id}
     assert unit_b.id not in power_unit_ids
+
+
+def test_project_free_state_raises_a_clear_error_for_a_power_unit_with_no_resolvable_trailer(sqlite_session, org_id):
+    """Finding 5: build_supply's own trailer_id lookup already filters out
+    this state before _project_free_state is ever reached in practice (the
+    module docstring explains why), but _project_free_state must fail closed
+    with a clear error rather than an unguarded AttributeError if it's ever
+    called with a power_unit whose trailer_id doesn't resolve for this org —
+    e.g. a cross-tenant data inconsistency."""
+    driver = Driver(organization_id=org_id, cdl_number="CDL-Y", domicile_lat=0, domicile_lon=0, pay_type=DriverPayType.PER_MILE, pay_rate_cents=60, target_weekly_miles=2500)
+    tractor = Tractor(organization_id=org_id, unit_number="T-Y", cost_per_mile_cents=65)
+    sqlite_session.add_all([driver, tractor])
+    sqlite_session.flush()
+    bogus_trailer_id = 999999
+    unit = PowerUnit(organization_id=org_id, tractor_id=tractor.id, trailer_id=bogus_trailer_id, driver_ids=[driver.id], effective_from=NOW)
+    sqlite_session.add(unit)
+    sqlite_session.commit()
+
+    with pytest.raises(ValueError, match=str(bogus_trailer_id)):
+        _project_free_state(sqlite_session, unit, NOW, org_id)
 
 
 def _make_load(session, organization_id, window_start, status=LoadStatus.NEW):
