@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from dispatch.db.models.audit import DispatchDecision, DispatchRun
 from dispatch.db.models.enums import DispatchRunMode, InfeasibilityReason
+from dispatch.db.models.loads import Load
 from dispatch.shadow.overrides import import_overrides_csv
 from dispatch.shadow.report import build_disagreement_report
 
@@ -17,8 +18,20 @@ def _make_run(session, organization_id):
     return run
 
 
+def _make_load(session, organization_id, load_id):
+    load = Load(
+        id=load_id, organization_id=organization_id, reference_number=f"L-{load_id}", revenue_cents=100000,
+        created_at=NOW,
+    )
+    session.add(load)
+    session.flush()
+    return load
+
+
 def test_import_overrides_csv_reads_rows_with_blank_fields_as_none(sqlite_session, org_id, tmp_path):
     run = _make_run(sqlite_session, org_id)
+    _make_load(sqlite_session, org_id, 1)
+    _make_load(sqlite_session, org_id, 2)
     csv_path = tmp_path / "overrides.csv"
     with open(csv_path, "w", newline="") as f:
         writer = csv.writer(f)
@@ -34,6 +47,69 @@ def test_import_overrides_csv_reads_rows_with_blank_fields_as_none(sqlite_sessio
     assert rows[0].solver_unit_id == 7 and rows[0].human_unit_id == 12
     assert rows[1].solver_unit_id is None and rows[1].human_unit_id == 9
     assert all(r.organization_id == org_id for r in rows)
+
+
+def test_import_overrides_csv_skips_a_row_whose_run_id_belongs_to_another_organization(sqlite_session, make_organization, tmp_path):
+    """Finding 3 regression: a CSV row referencing a run_id that belongs to a
+    genuinely different organization must be skipped, not imported with the
+    calling organization's id stamped onto a cross-tenant FK."""
+    org_a = make_organization("Org A")
+    org_b = make_organization("Org B")
+    run_b = _make_run(sqlite_session, org_b)  # belongs to org_b, not org_a
+    _make_load(sqlite_session, org_a, 1)
+    csv_path = tmp_path / "overrides.csv"
+    with open(csv_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["run_id", "load_id", "solver_unit_id", "human_unit_id", "reason_code", "notes"])
+        writer.writerow([run_b.id, 1, 7, 12, "CUSTOMER_PREFERENCE", "cross-tenant run_id"])
+
+    count = import_overrides_csv(sqlite_session, org_a, str(csv_path), NOW)
+
+    assert count == 0
+    from dispatch.db.models.audit import DispatcherOverride
+    assert sqlite_session.query(DispatcherOverride).count() == 0
+
+
+def test_import_overrides_csv_skips_a_row_whose_load_id_belongs_to_another_organization(sqlite_session, make_organization, tmp_path):
+    """Same as above but for load_id — a CSV row can independently reference
+    another tenant's load even with a valid run_id for the calling org."""
+    org_a = make_organization("Org A")
+    org_b = make_organization("Org B")
+    run_a = _make_run(sqlite_session, org_a)
+    _make_load(sqlite_session, org_b, 1)  # belongs to org_b, not org_a
+    csv_path = tmp_path / "overrides.csv"
+    with open(csv_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["run_id", "load_id", "solver_unit_id", "human_unit_id", "reason_code", "notes"])
+        writer.writerow([run_a.id, 1, 7, 12, "CUSTOMER_PREFERENCE", "cross-tenant load_id"])
+
+    count = import_overrides_csv(sqlite_session, org_a, str(csv_path), NOW)
+
+    assert count == 0
+    from dispatch.db.models.audit import DispatcherOverride
+    assert sqlite_session.query(DispatcherOverride).count() == 0
+
+
+def test_import_overrides_csv_imports_a_row_with_a_valid_run_id_for_the_calling_organization(sqlite_session, org_id, tmp_path):
+    """Regression check: valid same-org rows still import normally after the
+    Finding 3 validation was added."""
+    run = _make_run(sqlite_session, org_id)
+    _make_load(sqlite_session, org_id, 1)
+    csv_path = tmp_path / "overrides.csv"
+    with open(csv_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["run_id", "load_id", "solver_unit_id", "human_unit_id", "reason_code", "notes"])
+        writer.writerow([run.id, 1, 7, 12, "CUSTOMER_PREFERENCE", "valid same-org row"])
+
+    count = import_overrides_csv(sqlite_session, org_id, str(csv_path), NOW)
+
+    assert count == 1
+    from dispatch.db.models.audit import DispatcherOverride
+    rows = sqlite_session.query(DispatcherOverride).all()
+    assert len(rows) == 1
+    assert rows[0].organization_id == org_id
+    assert rows[0].run_id == run.id
+    assert rows[0].load_id == 1
 
 
 def test_disagreement_report_prices_a_cheaper_human_choice_as_a_missing_constraint(sqlite_session, org_id):
