@@ -75,14 +75,19 @@ def seed_facilities(session: Session, rng: random.Random, organization_id: int) 
 
 
 def seed_market_values(session: Session, rng: random.Random, as_of: date) -> None:
+    # market_values is global reference data (no organization_id — multi-tenancy
+    # design spec), so this must be idempotent per as_of date: seeding a second
+    # organization on the same day must not re-insert rows for KMAs already
+    # seeded today, or the (kma_code, as_of_date) primary key raises IntegrityError.
+    existing_kmas = set(
+        session.scalars(select(MarketValue.kma_code).where(MarketValue.as_of_date == as_of))
+    )
     seen_kmas = set()
     for city_state, kma in KMA_BY_CITY.items():
-        if kma in seen_kmas:
+        if kma in seen_kmas or kma in existing_kmas:
             continue
         seen_kmas.add(kma)
         # Hand-set index, not learned — architecture §5 "v1 of the term."
-        # No organization_id: market_values is global reference data, not
-        # carrier-specific (multi-tenancy design spec).
         session.add(
             MarketValue(
                 kma_code=kma,

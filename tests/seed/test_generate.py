@@ -4,10 +4,16 @@ name."""
 import random
 from datetime import date, datetime, timezone
 
+from sqlalchemy import create_engine, func
+from sqlalchemy.orm import sessionmaker
+
+from dispatch.db.base import Base
 from dispatch.db.models.assets import Driver, PowerUnit, Tractor, Trailer
 from dispatch.db.models.hos import HosClock
 from dispatch.db.models.loads import Load, LoadRequirement, Stop
+from dispatch.db.models.reference import MarketValue
 from dispatch.db.models.tenancy import Organization
+from dispatch.seed import generate as generate_module
 from dispatch.seed.generate import get_or_create_organization, seed_facilities, seed_fleet, seed_loads_for_day
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -73,3 +79,30 @@ def test_seeding_two_organizations_with_the_same_rng_seed_does_not_collide_on_cd
     cdl_numbers_a = {d.cdl_number for d in sqlite_session.query(Driver).filter_by(organization_id=org_a)}
     cdl_numbers_b = {d.cdl_number for d in sqlite_session.query(Driver).filter_by(organization_id=org_b)}
     assert cdl_numbers_a == cdl_numbers_b  # same seed -> same CDL numbers, now allowed across tenants
+
+
+def test_run_twice_in_one_day_seeds_a_second_organization_without_market_value_collision(sqlite_session, monkeypatch):
+    """Finding 1 regression: market_values is global (no organization_id), keyed
+    by (kma_code, as_of_date). Before the fix, seed_market_values had no
+    existence check, so seeding a SECOND organization on the same day hit a
+    duplicate-key IntegrityError on exactly the workflow --organization-name
+    exists to support. Exercises through run() itself, not seed_market_values
+    directly, since the bug is in how run() calls it unconditionally."""
+    # sqlite_session's fixture setup swaps Postgres-only ARRAY/JSONB column
+    # types on Base.metadata for SQLite-compatible ones (a module-global
+    # mutation), which we need before create_all works against our own
+    # in-memory engine below.
+    test_engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(test_engine)
+    TestSessionLocal = sessionmaker(bind=test_engine, autoflush=False, expire_on_commit=False, future=True)
+    monkeypatch.setattr(generate_module, "engine", test_engine)
+    monkeypatch.setattr(generate_module, "SessionLocal", TestSessionLocal)
+
+    org_a_id = generate_module.run(days=1, loads_per_day=2, n_power_units=2, organization_name="Demo Carrier")
+    org_b_id = generate_module.run(days=1, loads_per_day=2, n_power_units=2, organization_name="Acme Trucking")
+    assert org_a_id != org_b_id
+
+    with TestSessionLocal() as session:
+        rows = session.query(MarketValue.kma_code, MarketValue.as_of_date).all()
+        assert len(rows) == len(set(rows))  # no duplicate (kma_code, as_of_date) pairs
+        assert len(rows) > 0
