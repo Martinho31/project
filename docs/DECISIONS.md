@@ -341,3 +341,65 @@ Rationale and what changed:
   the accounts/auth sub-project on the SaaS roadmap (see the multi-tenancy
   section above for the full list of deferred sub-projects). Not decided or
   built — just worth remembering when that sub-project is scoped.
+
+## Multi-tenancy: single-tenant internal tool -> multi-tenant SaaS foundation (2026-08-23)
+
+The user clarified the actual goal for this project: a SaaS product sold to
+multiple trucking companies, not an internal tool for one carrier. This is a
+real scope pivot from the build prompt's original framing (`docs/dispatch-architecture-v2.md`
+scoped a single-tenant system), not a continuation of it. Full design in
+`docs/superpowers/specs/2026-08-23-multi-tenancy-design.md`; summary of what
+was decided and built:
+
+- **Isolation model: shared tables + `organization_id` column**, not
+  schema-per-tenant or database-per-tenant — the standard, cheapest-to-operate
+  approach for early-stage B2B SaaS, chosen explicitly since there's no known
+  compliance requirement forcing heavier isolation yet.
+- **Every tenant-owned table** (drivers, tractors, trailers, power_units,
+  facilities, loads, stops, load_requirements, assignments, assignment_stops,
+  dispatch_runs, dispatch_decisions, dispatcher_overrides,
+  facility_dwell_stats, positions, hos_clocks) got a required
+  `organization_id` FK, indexed. `hos_clocks` carries it directly
+  (denormalized from `drivers.organization_id`) since `solver/supply.py`
+  queries it heavily. `market_values` is the one table that stays global —
+  KMA-based market pricing is industry data, not carrier-specific.
+- **Previously globally-unique columns became unique per tenant**:
+  `drivers.cdl_number`, `tractors.unit_number`, `trailers.unit_number`,
+  `loads.reference_number`. Two organizations seeded with the same
+  deterministic `rng_seed` now produce identical CDL/unit numbers without
+  colliding — exercised directly in `tests/seed/test_generate.py`.
+- **No ambient/thread-local "current tenant."** Every DB-touching function
+  gained an explicit `organization_id: int` parameter, always the second
+  positional argument right after `session` — matches how this codebase
+  already threads `now`, `weights`, and `route_provider` explicitly, and is a
+  deliberate defense against the exact class of bug (a forgotten ambient
+  context) that causes cross-tenant data leaks.
+- **Migration `0001` was edited in place**, not stacked, consistent with
+  every prior schema change in this project (still pre-release, no real data
+  to preserve). It declares `organization_id NOT NULL` directly on every
+  `create_table` call rather than backfilling nullable columns, since the
+  established post-edit workflow (`alembic downgrade base && alembic upgrade
+  head`, then reseed) never runs against live data anyway.
+- **Two open questions from the spec were resolved before implementation**
+  (asked of the user directly, not guessed):
+  - `run_forever` iterates all organizations in one process, sequentially,
+    one dispatch cycle per tenant per tick — `shadow/runner.py`'s
+    `run_one_tick`. Per-tenant runner processes were considered and
+    explicitly deferred. A tenant whose cycle raises is logged and skipped,
+    not allowed to abort the rest of the tick.
+  - `CostWeights` stays global, not per-tenant, for now — YAGNI until a
+    second real tenant needs different weights.
+- **Cross-tenant-leak tests exist for every DB-touching function that changed**
+  (`build_supply`, `build_demand`, `run_dispatch_cycle`, `replay_day`,
+  `build_disagreement_report`, the shadow metrics functions, `run_one_tick`),
+  each proving one organization's query never returns another's rows — not
+  just that the new column round-trips.
+- **Known accepted simplification, not a defect**: `facilities` (and
+  therefore `facility_dwell_stats`) are tenant-scoped, so two carriers
+  serving the same physical shipper each get their own `facilities` row —
+  no cross-tenant facility/dwell-stats sharing even though the underlying
+  physical dwell time is genuinely shared. Revisit if dwell-stats accuracy
+  across tenants ever matters.
+- **Explicitly out of scope for this sub-project** (each needs its own
+  brainstorming pass later, per the spec): dispatcher-facing UI,
+  accounts/auth, customer self-service onboarding, billing, signup/marketing.

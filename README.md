@@ -57,7 +57,7 @@ src/dispatch/
   config.py           settings (env-driven, one place for every tunable)
   db/
     base.py            SQLAlchemy engine/session/Base
-    models/            one module per domain area (assets, hos, loads, assignments, audit, reference, telemetry)
+    models/            one module per domain area (tenancy, assets, hos, loads, assignments, audit, reference, telemetry)
   seed/
     midwest.py          synthetic Midwest city/KMA footprint
     generate.py          deterministic fleet + load generator
