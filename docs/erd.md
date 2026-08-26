@@ -1,15 +1,47 @@
-# Entity-Relationship Diagram — Milestone 0
+# Entity-Relationship Diagram
 
-Matches architecture §8, with one addition: a `facilities` table (§8 references
+Matches architecture §8, with two additions: a `facilities` table (§8 references
 `facility_id` from both `stops` and `facility_dwell_stats` but never defines the
-table itself — see DECISIONS.md).
+table itself — see DECISIONS.md), and the `organizations` table added for the
+multi-tenancy pivot (see DECISIONS.md's "Multi-tenancy" section and
+`docs/superpowers/specs/2026-08-23-multi-tenancy-design.md`).
+
+Every table below except `MARKET_VALUES` carries a required `organization_id`
+FK into `ORGANIZATIONS` — `market_values` is deliberately global (KMA-based
+market pricing is industry data, not carrier-specific). What were previously
+globally-unique columns (`cdl_number`, `tractors.unit_number`,
+`trailers.unit_number`, `loads.reference_number`) are now unique per
+organization instead, annotated below.
 
 ```mermaid
 erDiagram
+    ORGANIZATIONS ||--o{ DRIVERS : owns
+    ORGANIZATIONS ||--o{ TRACTORS : owns
+    ORGANIZATIONS ||--o{ TRAILERS : owns
+    ORGANIZATIONS ||--o{ POWER_UNITS : owns
+    ORGANIZATIONS ||--o{ FACILITIES : owns
+    ORGANIZATIONS ||--o{ HOS_CLOCKS : owns
+    ORGANIZATIONS ||--o{ LOADS : owns
+    ORGANIZATIONS ||--o{ STOPS : owns
+    ORGANIZATIONS ||--o{ LOAD_REQUIREMENTS : owns
+    ORGANIZATIONS ||--o{ ASSIGNMENTS : owns
+    ORGANIZATIONS ||--o{ ASSIGNMENT_STOPS : owns
+    ORGANIZATIONS ||--o{ DISPATCH_RUNS : owns
+    ORGANIZATIONS ||--o{ DISPATCH_DECISIONS : owns
+    ORGANIZATIONS ||--o{ DISPATCHER_OVERRIDES : owns
+    ORGANIZATIONS ||--o{ FACILITY_DWELL_STATS : owns
+    ORGANIZATIONS ||--o{ POSITIONS : owns
+    ORGANIZATIONS {
+        int id PK
+        string name "unique"
+        datetime created_at
+    }
+
     DRIVERS ||--o{ HOS_CLOCKS : "has current"
     DRIVERS {
         int id PK
-        string cdl_number
+        int organization_id FK
+        string cdl_number "unique per organization"
         float domicile_lat
         float domicile_lon
         string pay_type
@@ -22,7 +54,8 @@ erDiagram
 
     TRACTORS {
         int id PK
-        string unit_number
+        int organization_id FK
+        string unit_number "unique per organization"
         string eld_device_id
         string vin
         int cost_per_mile_cents
@@ -32,7 +65,8 @@ erDiagram
     TRAILERS }o--|| TRACTORS : "currently pulled by"
     TRAILERS {
         int id PK
-        string unit_number
+        int organization_id FK
+        string unit_number "unique per organization"
         string equipment_type
         int length_ft
         int max_weight_lb
@@ -49,6 +83,7 @@ erDiagram
     POWER_UNITS }o--o| TRAILERS : uses
     POWER_UNITS {
         int id PK
+        int organization_id FK
         int tractor_id FK
         int trailer_id FK
         bigint_array driver_ids "supports team ops"
@@ -58,6 +93,7 @@ erDiagram
 
     HOS_CLOCKS {
         int driver_id PK_FK
+        int organization_id FK "denormalized from drivers; queried directly and heavily"
         int drive_seconds_remaining
         int window_seconds_remaining
         int seconds_until_break_required
@@ -71,6 +107,7 @@ erDiagram
     FACILITIES ||--o{ FACILITY_DWELL_STATS : "dwell history for"
     FACILITIES {
         int id PK
+        int organization_id FK
         string name
         float lat
         float lon
@@ -81,8 +118,9 @@ erDiagram
     LOADS ||--o{ ASSIGNMENTS : "covered by"
     LOADS {
         int id PK
+        int organization_id FK
         int customer_id
-        string reference_number
+        string reference_number "unique per organization"
         string status
         int revenue_cents
         int purchased_transport_cost_cents "prices the uncovered-load option"
@@ -92,6 +130,7 @@ erDiagram
     STOPS ||--o{ ASSIGNMENT_STOPS : "planned/actual times for"
     STOPS {
         int id PK
+        int organization_id FK
         int load_id FK
         int sequence
         string stop_type
@@ -108,6 +147,7 @@ erDiagram
 
     LOAD_REQUIREMENTS {
         int load_id PK_FK
+        int organization_id FK
         string equipment_type
         int min_length_ft
         int max_weight_lb
@@ -121,6 +161,7 @@ erDiagram
     ASSIGNMENTS ||--o{ ASSIGNMENT_STOPS : "planned/actual per stop"
     ASSIGNMENTS {
         int id PK
+        int organization_id FK
         int load_id FK
         int power_unit_id FK
         string state "TENTATIVE only in MVP"
@@ -134,6 +175,7 @@ erDiagram
     ASSIGNMENT_STOPS {
         int assignment_id PK_FK
         int stop_id PK_FK
+        int organization_id FK
         datetime planned_arrival
         datetime planned_departure
         datetime actual_arrival
@@ -144,6 +186,7 @@ erDiagram
     DISPATCH_RUNS ||--o{ DISPATCHER_OVERRIDES : "compared against"
     DISPATCH_RUNS {
         int id PK
+        int organization_id FK
         datetime ran_at
         datetime horizon_end
         int n_units
@@ -157,6 +200,7 @@ erDiagram
     DISPATCH_DECISIONS }o--|| POWER_UNITS : considers
     DISPATCH_DECISIONS {
         int id PK
+        int organization_id FK
         int run_id FK
         int load_id FK
         int power_unit_id FK
@@ -165,11 +209,14 @@ erDiagram
         int cost_cents
         jsonb cost_breakdown
         bool chosen
+        float deadhead_miles
+        float loaded_miles
     }
 
     DISPATCHER_OVERRIDES }o--|| LOADS : "re-covers"
     DISPATCHER_OVERRIDES {
         int id PK
+        int organization_id FK
         int run_id FK
         int load_id FK
         int solver_unit_id FK
@@ -183,6 +230,7 @@ erDiagram
         int facility_id PK_FK
         int day_of_week PK
         int hour_bucket PK
+        int organization_id FK
         int p50_minutes
         int p90_minutes
         int sample_size
@@ -199,6 +247,7 @@ erDiagram
     POSITIONS {
         int tractor_id PK_FK
         datetime recorded_at PK
+        int organization_id FK
         float lat
         float lon
         float speed_mph
@@ -206,3 +255,6 @@ erDiagram
         int odometer
     }
 ```
+
+`MARKET_VALUES` intentionally has no relationship to `ORGANIZATIONS` — it is
+the one table in the schema that stays global.
