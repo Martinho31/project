@@ -11,36 +11,56 @@ from sqlalchemy.orm import Session
 from dispatch.db.models.audit import DispatchDecision, DispatchRun
 
 
-def infeasibility_rate_by_reason(session: Session, run_id: int) -> dict[str, float]:
+def infeasibility_rate_by_reason(session: Session, organization_id: int, run_id: int) -> dict[str, float]:
     """The most valuable early-weeks number (architecture §12): if reasons
     cluster on one value, that tells you something concrete to go fix."""
     rows = (
         session.query(DispatchDecision.infeasibility_reason, func.count())
-        .filter(DispatchDecision.run_id == run_id, DispatchDecision.feasible.is_(False))
+        .filter(
+            DispatchDecision.organization_id == organization_id, DispatchDecision.run_id == run_id,
+            DispatchDecision.feasible.is_(False),
+        )
         .group_by(DispatchDecision.infeasibility_reason)
         .all()
     )
-    total = session.query(func.count()).filter(DispatchDecision.run_id == run_id).scalar() or 0
+    total = (
+        session.query(func.count())
+        .filter(DispatchDecision.organization_id == organization_id, DispatchDecision.run_id == run_id)
+        .scalar()
+        or 0
+    )
     if total == 0:
         return {}
     return {reason.value: count / total for reason, count in rows}
 
 
-def coverage_rate(session: Session, run_id: int) -> float:
-    total_loads = session.query(DispatchRun.n_loads).filter(DispatchRun.id == run_id).scalar() or 0
+def coverage_rate(session: Session, organization_id: int, run_id: int) -> float:
+    total_loads = (
+        session.query(DispatchRun.n_loads)
+        .filter(DispatchRun.organization_id == organization_id, DispatchRun.id == run_id)
+        .scalar()
+        or 0
+    )
     if total_loads == 0:
         return 1.0
     covered = (
         session.query(func.count(func.distinct(DispatchDecision.load_id)))
-        .filter(DispatchDecision.run_id == run_id, DispatchDecision.chosen.is_(True))
+        .filter(
+            DispatchDecision.organization_id == organization_id, DispatchDecision.run_id == run_id,
+            DispatchDecision.chosen.is_(True),
+        )
         .scalar()
         or 0
     )
     return covered / total_loads
 
 
-def projected_empty_mile_pct(session: Session, run_id: int) -> float | None:
-    chosen = session.query(DispatchDecision).filter_by(run_id=run_id, chosen=True).all()
+def projected_empty_mile_pct(session: Session, organization_id: int, run_id: int) -> float | None:
+    chosen = (
+        session.query(DispatchDecision)
+        .filter_by(organization_id=organization_id, run_id=run_id, chosen=True)
+        .all()
+    )
     total_deadhead = sum(d.deadhead_miles or 0 for d in chosen)
     total_miles = sum((d.deadhead_miles or 0) + (d.loaded_miles or 0) for d in chosen)
     if total_miles == 0:
@@ -48,8 +68,12 @@ def projected_empty_mile_pct(session: Session, run_id: int) -> float | None:
     return total_deadhead / total_miles
 
 
-def solver_latency_ms(session: Session, run_id: int) -> int | None:
-    return session.query(DispatchRun.solver_ms).filter(DispatchRun.id == run_id).scalar()
+def solver_latency_ms(session: Session, organization_id: int, run_id: int) -> int | None:
+    return (
+        session.query(DispatchRun.solver_ms)
+        .filter(DispatchRun.organization_id == organization_id, DispatchRun.id == run_id)
+        .scalar()
+    )
 
 
 @dataclass(frozen=True)
@@ -61,11 +85,11 @@ class RunMetrics:
     infeasibility_rate_by_reason: dict[str, float]
 
 
-def build_run_metrics(session: Session, run_id: int) -> RunMetrics:
+def build_run_metrics(session: Session, organization_id: int, run_id: int) -> RunMetrics:
     return RunMetrics(
         run_id=run_id,
-        coverage_rate=coverage_rate(session, run_id),
-        empty_mile_pct=projected_empty_mile_pct(session, run_id),
-        solver_ms=solver_latency_ms(session, run_id),
-        infeasibility_rate_by_reason=infeasibility_rate_by_reason(session, run_id),
+        coverage_rate=coverage_rate(session, organization_id, run_id),
+        empty_mile_pct=projected_empty_mile_pct(session, organization_id, run_id),
+        solver_ms=solver_latency_ms(session, organization_id, run_id),
+        infeasibility_rate_by_reason=infeasibility_rate_by_reason(session, organization_id, run_id),
     )
