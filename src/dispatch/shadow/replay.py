@@ -15,6 +15,7 @@ from dispatch.solver.cycle import CycleResult, run_dispatch_cycle
 
 def replay_day(
     session: Session,
+    organization_id: int,
     route_provider: RouteProvider,
     day: date,
     cycles_per_day: int = 1,
@@ -28,7 +29,7 @@ def replay_day(
         now = day_start + i * interval
         results.append(
             run_dispatch_cycle(
-                session, route_provider, now=now, horizon_hours=horizon_hours,
+                session, organization_id, route_provider, now=now, horizon_hours=horizon_hours,
                 weights=weights, mode=DispatchRunMode.SHADOW,
             )
         )
@@ -37,6 +38,7 @@ def replay_day(
 
 def replay_week(
     session: Session,
+    organization_id: int,
     route_provider: RouteProvider,
     start_day: date,
     cycles_per_day: int = 1,
@@ -46,6 +48,9 @@ def replay_week(
     results = []
     for i in range(7):
         results.extend(
-            replay_day(session, route_provider, start_day + timedelta(days=i), cycles_per_day, horizon_hours, weights)
+            replay_day(
+                session, organization_id, route_provider, start_day + timedelta(days=i), cycles_per_day,
+                horizon_hours, weights,
+            )
         )
     return results
