@@ -6,12 +6,16 @@ strict appointments, windows, FCFS, and multi-stop loads.
 Fully deterministic: every random draw comes from a single seeded
 random.Random instance, never the global `random` module, so the same
 (rng_seed, days) always produces byte-identical rows (invariant 8's spirit
-applied to test data, not just the solver).
+applied to test data, not just the solver) — now byte-identical per tenant,
+too: two organizations seeded with the same rng_seed get the same CDL
+numbers/unit numbers, which is fine now that those are unique per tenant
+(multi-tenancy design spec) rather than globally.
 """
 import argparse
 import random
 from datetime import date, datetime, timedelta, timezone
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from dispatch.db.base import SessionLocal, engine, Base
@@ -29,11 +33,13 @@ from dispatch.db.models.enums import (
 from dispatch.db.models.hos import HosClock
 from dispatch.db.models.loads import Load, LoadRequirement, Stop
 from dispatch.db.models.reference import MarketValue
+from dispatch.db.models.tenancy import Organization
 from dispatch.seed.midwest import KMA_BY_CITY, MIDWEST_CITIES
 
 N_POWER_UNITS = 60
 N_HAZMAT_DRIVERS = 8
 LOADS_PER_DAY_DEFAULT = 150
+DEFAULT_ORGANIZATION_NAME = "Demo Carrier"
 
 HOS_DRIVE_LIMIT_S = 11 * 3600
 HOS_WINDOW_LIMIT_S = 14 * 3600
@@ -45,10 +51,23 @@ def _jitter(rng: random.Random, value: float, spread: float = 0.05) -> float:
     return value + rng.uniform(-spread, spread)
 
 
-def seed_facilities(session: Session, rng: random.Random) -> list[Facility]:
+def get_or_create_organization(session: Session, name: str) -> Organization:
+    """Looks up a tenant by name, creating it if it doesn't exist yet. Used by
+    both the seed CLI and the demo scripts so repeated runs against the same
+    tenant name reuse the same organization_id instead of creating a new
+    tenant every time."""
+    org = session.scalar(select(Organization).where(Organization.name == name))
+    if org is None:
+        org = Organization(name=name, created_at=datetime.now(timezone.utc))
+        session.add(org)
+        session.flush()
+    return org
+
+
+def seed_facilities(session: Session, rng: random.Random, organization_id: int) -> list[Facility]:
     facilities = []
     for city, state, lat, lon in MIDWEST_CITIES:
-        f = Facility(name=f"{city}, {state}", lat=lat, lon=lon)
+        f = Facility(organization_id=organization_id, name=f"{city}, {state}", lat=lat, lon=lon)
         session.add(f)
         facilities.append(f)
     session.flush()
@@ -62,6 +81,8 @@ def seed_market_values(session: Session, rng: random.Random, as_of: date) -> Non
             continue
         seen_kmas.add(kma)
         # Hand-set index, not learned — architecture §5 "v1 of the term."
+        # No organization_id: market_values is global reference data, not
+        # carrier-specific (multi-tenancy design spec).
         session.add(
             MarketValue(
                 kma_code=kma,
@@ -73,12 +94,13 @@ def seed_market_values(session: Session, rng: random.Random, as_of: date) -> Non
 
 
 def seed_fleet(
-    session: Session, rng: random.Random, now: datetime, n_power_units: int = N_POWER_UNITS
+    session: Session, rng: random.Random, now: datetime, organization_id: int, n_power_units: int = N_POWER_UNITS
 ) -> list[PowerUnit]:
     drivers: list[Driver] = []
     for i in range(n_power_units + 1):  # +1 because the one team needs a second driver
         city, state, lat, lon = rng.choice(MIDWEST_CITIES)
         d = Driver(
+            organization_id=organization_id,
             cdl_number=f"CDL-{100000 + i}",
             domicile_lat=lat,
             domicile_lon=lon,
@@ -102,6 +124,7 @@ def seed_fleet(
     for i in range(n_power_units):
         tractors.append(
             Tractor(
+                organization_id=organization_id,
                 unit_number=f"T-{1000 + i}",
                 eld_device_id=f"ELD-{1000 + i}",
                 vin=f"1FUJA6CV{100000 + i:06d}",
@@ -114,6 +137,7 @@ def seed_fleet(
             temp_min, temp_max = 34, 38
         trailers.append(
             Trailer(
+                organization_id=organization_id,
                 unit_number=f"R-{2000 + i}",
                 equipment_type=equipment_type,
                 length_ft=53,
@@ -142,6 +166,7 @@ def seed_fleet(
             driver_ids.append(team_second_driver.id)
         power_units.append(
             PowerUnit(
+                organization_id=organization_id,
                 tractor_id=tractor.id,
                 trailer_id=trailer.id,
                 driver_ids=driver_ids,
@@ -155,6 +180,7 @@ def seed_fleet(
     for d in drivers:
         session.add(
             HosClock(
+                organization_id=organization_id,
                 driver_id=d.id,
                 drive_seconds_remaining=rng.randint(0, HOS_DRIVE_LIMIT_S),
                 window_seconds_remaining=rng.randint(0, HOS_WINDOW_LIMIT_S),
@@ -195,7 +221,8 @@ def _stop_shape(rng: random.Random) -> list[str]:
 
 
 def seed_loads_for_day(
-    session: Session, rng: random.Random, facilities: list[Facility], day: date, n_loads: int, start_ref_idx: int
+    session: Session, rng: random.Random, facilities: list[Facility], day: date, n_loads: int, start_ref_idx: int,
+    organization_id: int,
 ) -> None:
     day_start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
@@ -207,6 +234,7 @@ def seed_loads_for_day(
 
         revenue_cents = rng.randint(80000, 350000)
         load = Load(
+            organization_id=organization_id,
             reference_number=f"L-{day.isoformat()}-{ref_idx:05d}",
             status=LoadStatus.NEW,
             revenue_cents=revenue_cents,
@@ -218,6 +246,7 @@ def seed_loads_for_day(
 
         session.add(
             LoadRequirement(
+                organization_id=organization_id,
                 load_id=load.id,
                 equipment_type=equipment_type,
                 min_length_ft=53,
@@ -248,6 +277,7 @@ def seed_loads_for_day(
 
             session.add(
                 Stop(
+                    organization_id=organization_id,
                     load_id=load.id,
                     sequence=seq,
                     stop_type=stop_type,
@@ -270,7 +300,8 @@ def run(
     loads_per_day: int = LOADS_PER_DAY_DEFAULT,
     rng_seed: int = 42,
     n_power_units: int = N_POWER_UNITS,
-) -> None:
+    organization_name: str = DEFAULT_ORGANIZATION_NAME,
+) -> int:
     rng = random.Random(rng_seed)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     today = now.date()
@@ -278,17 +309,28 @@ def run(
     Base.metadata.create_all(bind=engine, checkfirst=True)
 
     with SessionLocal() as session:
-        facilities = seed_facilities(session, rng)
+        organization = get_or_create_organization(session, organization_name)
+        organization_id = organization.id
+        session.commit()
+
+        facilities = seed_facilities(session, rng, organization_id)
         seed_market_values(session, rng, today)
-        seed_fleet(session, rng, now, n_power_units=n_power_units)
+        seed_fleet(session, rng, now, organization_id, n_power_units=n_power_units)
 
         for day_idx in range(days):
             day = today - timedelta(days=(days - 1 - day_idx))
-            seed_loads_for_day(session, rng, facilities, day, loads_per_day, start_ref_idx=day_idx * loads_per_day)
+            seed_loads_for_day(
+                session, rng, facilities, day, loads_per_day, start_ref_idx=day_idx * loads_per_day,
+                organization_id=organization_id,
+            )
 
         session.commit()
 
-    print(f"Seeded {n_power_units} power units, {days} day(s) x {loads_per_day} loads (rng_seed={rng_seed}).")
+    print(
+        f"Seeded organization {organization_id} ({organization_name!r}): {n_power_units} power units, "
+        f"{days} day(s) x {loads_per_day} loads (rng_seed={rng_seed})."
+    )
+    return organization_id
 
 
 if __name__ == "__main__":
@@ -297,5 +339,12 @@ if __name__ == "__main__":
     parser.add_argument("--loads-per-day", type=int, default=LOADS_PER_DAY_DEFAULT)
     parser.add_argument("--rng-seed", type=int, default=42)
     parser.add_argument("--power-units", type=int, default=N_POWER_UNITS, help="Fleet size (Milestone 4's latency gate uses 150)")
+    parser.add_argument(
+        "--organization-name", type=str, default=DEFAULT_ORGANIZATION_NAME,
+        help="Tenant to seed into; created if it doesn't exist yet (multi-tenancy design spec)",
+    )
     args = parser.parse_args()
-    run(days=args.days, loads_per_day=args.loads_per_day, rng_seed=args.rng_seed, n_power_units=args.power_units)
+    run(
+        days=args.days, loads_per_day=args.loads_per_day, rng_seed=args.rng_seed, n_power_units=args.power_units,
+        organization_name=args.organization_name,
+    )
