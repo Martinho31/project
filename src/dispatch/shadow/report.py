@@ -26,26 +26,28 @@ class DisagreementRow:
     notes: str | None
 
 
-def _decision(session: Session, run_id: int, load_id: int, power_unit_id: int) -> DispatchDecision | None:
+def _decision(session: Session, organization_id: int, run_id: int, load_id: int, power_unit_id: int) -> DispatchDecision | None:
     return (
         session.query(DispatchDecision)
-        .filter_by(run_id=run_id, load_id=load_id, power_unit_id=power_unit_id)
+        .filter_by(organization_id=organization_id, run_id=run_id, load_id=load_id, power_unit_id=power_unit_id)
         .first()
     )
 
 
-def build_disagreement_report(session: Session, run_id: int) -> list[DisagreementRow]:
+def build_disagreement_report(session: Session, organization_id: int, run_id: int) -> list[DisagreementRow]:
     from dispatch.db.models.audit import DispatcherOverride
 
     rows: list[DisagreementRow] = []
-    overrides = session.query(DispatcherOverride).filter_by(run_id=run_id).all()
+    overrides = session.query(DispatcherOverride).filter_by(organization_id=organization_id, run_id=run_id).all()
 
     for o in overrides:
         solver_decision = (
-            session.query(DispatchDecision).filter_by(run_id=run_id, load_id=o.load_id, chosen=True).first()
+            session.query(DispatchDecision)
+            .filter_by(organization_id=organization_id, run_id=run_id, load_id=o.load_id, chosen=True)
+            .first()
         )
         human_decision = (
-            _decision(session, run_id, o.load_id, o.human_unit_id) if o.human_unit_id is not None else None
+            _decision(session, organization_id, run_id, o.load_id, o.human_unit_id) if o.human_unit_id is not None else None
         )
 
         solver_cost = solver_decision.cost_cents if solver_decision else None
