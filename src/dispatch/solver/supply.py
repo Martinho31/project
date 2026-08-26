@@ -8,6 +8,13 @@ Simplification: a power unit's HOS clock is read from `hos_clocks` as-is
 forward from `as_of` to `now`. Building the staleness/dead-reckoning
 machinery §4.3 describes is a real production concern but out of scope for
 this MVP milestone (see docs/DECISIONS.md).
+
+Multi-tenant: every query here is filtered by organization_id, including the
+secondary lookups inside _project_free_state — not because a cross-tenant
+leak is reachable through a valid power_unit_id (it isn't, since power units
+are already org-scoped by the caller), but because the multi-tenancy design
+spec's whole premise is that no query is exempt from the filter, as insurance
+against a future bug that passes an untrusted id through.
 """
 from datetime import datetime, timedelta
 
@@ -42,11 +49,24 @@ def _to_domain_clock(row: HosClockRow) -> HosClock:
     )
 
 
-def build_supply(session: Session, now: datetime, horizon_end: datetime) -> list[SupplyUnit]:
-    power_units = session.scalars(select(PowerUnit)).all()
-    hos_by_driver = {row.driver_id: row for row in session.scalars(select(HosClockRow)).all()}
-    drivers_by_id = {row.id: row for row in session.scalars(select(Driver)).all()}
-    trailers_by_id = {row.id: row for row in session.scalars(select(Trailer)).all()}
+def build_supply(session: Session, organization_id: int, now: datetime, horizon_end: datetime) -> list[SupplyUnit]:
+    power_units = session.scalars(
+        select(PowerUnit).where(PowerUnit.organization_id == organization_id)
+    ).all()
+    hos_by_driver = {
+        row.driver_id: row
+        for row in session.scalars(
+            select(HosClockRow).where(HosClockRow.organization_id == organization_id)
+        ).all()
+    }
+    drivers_by_id = {
+        row.id: row
+        for row in session.scalars(select(Driver).where(Driver.organization_id == organization_id)).all()
+    }
+    trailers_by_id = {
+        row.id: row
+        for row in session.scalars(select(Trailer).where(Trailer.organization_id == organization_id)).all()
+    }
 
     supply_units: list[SupplyUnit] = []
     for pu in power_units:
@@ -54,7 +74,7 @@ def build_supply(session: Session, now: datetime, horizon_end: datetime) -> list
         if trailer is None:
             continue  # no trailer attached — not a usable unit of supply right now
 
-        free_at, free_location = _project_free_state(session, pu, now)
+        free_at, free_location = _project_free_state(session, pu, now, organization_id)
         if free_at > horizon_end:
             continue
 
@@ -83,7 +103,7 @@ def build_supply(session: Session, now: datetime, horizon_end: datetime) -> list
         supply_units.append(
             SupplyUnit(
                 power_unit_id=pu.id,
-                cost_per_mile_cents=_tractor_cost_per_mile(session, pu.tractor_id),
+                cost_per_mile_cents=_tractor_cost_per_mile(session, pu.tractor_id, organization_id),
                 equipment_type=trailer.equipment_type,
                 trailer_length_ft=trailer.length_ft,
                 trailer_max_weight_lb=trailer.max_weight_lb,
@@ -98,20 +118,25 @@ def build_supply(session: Session, now: datetime, horizon_end: datetime) -> list
     return supply_units
 
 
-def _tractor_cost_per_mile(session: Session, tractor_id: int) -> int:
+def _tractor_cost_per_mile(session: Session, tractor_id: int, organization_id: int) -> int:
     from dispatch.db.models.assets import Tractor
 
-    tractor = session.get(Tractor, tractor_id)
+    tractor = session.scalar(
+        select(Tractor).where(Tractor.id == tractor_id, Tractor.organization_id == organization_id)
+    )
     return tractor.cost_per_mile_cents if tractor is not None else 65
 
 
-def _project_free_state(session: Session, power_unit: PowerUnit, now: datetime) -> tuple[datetime, LatLon]:
+def _project_free_state(
+    session: Session, power_unit: PowerUnit, now: datetime, organization_id: int
+) -> tuple[datetime, LatLon]:
     """If this unit has an active (not yet completed/cancelled) assignment,
     it's supply as of that trip's last planned stop — otherwise it's supply
     right now, wherever its trailer currently sits."""
     active = session.scalars(
         select(Assignment)
         .where(Assignment.power_unit_id == power_unit.id)
+        .where(Assignment.organization_id == organization_id)
         .where(Assignment.state.in_(_ACTIVE_ASSIGNMENT_STATES))
         .order_by(Assignment.created_at.desc())
     ).first()
@@ -120,14 +145,19 @@ def _project_free_state(session: Session, power_unit: PowerUnit, now: datetime) 
         last_stop = session.scalars(
             select(AssignmentStop)
             .where(AssignmentStop.assignment_id == active.id)
+            .where(AssignmentStop.organization_id == organization_id)
             .order_by(AssignmentStop.planned_departure.desc())
         ).first()
         if last_stop is not None:
             from dispatch.db.models.loads import Stop
 
-            stop = session.get(Stop, last_stop.stop_id)
+            stop = session.scalar(
+                select(Stop).where(Stop.id == last_stop.stop_id, Stop.organization_id == organization_id)
+            )
             return last_stop.planned_departure, LatLon(stop.lat, stop.lon)
 
-    trailer = session.get(Trailer, power_unit.trailer_id)
+    trailer = session.scalar(
+        select(Trailer).where(Trailer.id == power_unit.trailer_id, Trailer.organization_id == organization_id)
+    )
     location = LatLon(trailer.current_lat, trailer.current_lon) if trailer.current_lat is not None else LatLon(0.0, 0.0)
     return now, location
