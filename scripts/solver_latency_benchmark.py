@@ -20,6 +20,7 @@ from dispatch.cost.config import CostWeights
 from dispatch.db.base import SessionLocal
 from dispatch.routing.cache import CachedRouteProvider
 from dispatch.routing.stub import StubRouteProvider
+from dispatch.seed.generate import DEFAULT_ORGANIZATION_NAME, get_or_create_organization
 from dispatch.solver.demand import build_demand
 from dispatch.solver.feasibility import build_internal_trip_stops
 from dispatch.solver.matching import solve_assignment
@@ -57,8 +58,12 @@ def main() -> None:
     route_provider = CachedRouteProvider(StubRouteProvider())
 
     with SessionLocal() as session:
-        supply_units = build_supply(session, now, now + timedelta(hours=HORIZON_HOURS))
-        demand_loads = build_demand(session, now, now + timedelta(hours=HORIZON_HOURS))
+        organization = get_or_create_organization(session, DEFAULT_ORGANIZATION_NAME)
+        organization_id = organization.id
+        session.commit()
+
+        supply_units = build_supply(session, organization_id, now, now + timedelta(hours=HORIZON_HOURS))
+        demand_loads = build_demand(session, organization_id, now, now + timedelta(hours=HORIZON_HOURS))
 
         print(f"supply units: {len(supply_units)}, demand loads: {len(demand_loads)}")
         if len(supply_units) < 100 or len(demand_loads) < 400:

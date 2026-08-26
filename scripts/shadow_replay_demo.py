@@ -11,6 +11,11 @@ replay's own results (a handful of runs where the solver covered a load, with
 a fabricated "human picked a different truck" override) purely to exercise
 the ingest path and produce a real report — exactly what the ingest path is
 for once real dispatcher data exists.
+
+Multi-tenant: resolves (or creates) the "Demo Carrier" organization the seed
+script defaults to, and threads organization_id through every call — this
+script always operates on one tenant at a time, matching how a real dispatch
+operator interacting with one tenant's data would.
 """
 import csv
 import tempfile
@@ -21,6 +26,7 @@ from dispatch.db.base import SessionLocal
 from dispatch.db.models.audit import DispatchDecision
 from dispatch.routing.cache import CachedRouteProvider
 from dispatch.routing.stub import StubRouteProvider
+from dispatch.seed.generate import DEFAULT_ORGANIZATION_NAME, get_or_create_organization
 from dispatch.shadow.metrics import build_run_metrics
 from dispatch.shadow.overrides import import_overrides_csv
 from dispatch.shadow.replay import replay_week
@@ -29,16 +35,21 @@ from dispatch.shadow.report import build_disagreement_report
 N_SYNTHETIC_OVERRIDES = 5
 
 
-def make_synthetic_overrides_csv(session, run_id: int, path: Path) -> int:
+def make_synthetic_overrides_csv(session, organization_id: int, run_id: int, path: Path) -> int:
     """Picks a few chosen decisions from this run and fabricates a human
     override pointing at a different (also-feasible) unit for the same
     load, if one exists — enough to exercise the report end to end."""
-    chosen = session.query(DispatchDecision).filter_by(run_id=run_id, chosen=True).limit(N_SYNTHETIC_OVERRIDES).all()
+    chosen = (
+        session.query(DispatchDecision)
+        .filter_by(organization_id=organization_id, run_id=run_id, chosen=True)
+        .limit(N_SYNTHETIC_OVERRIDES)
+        .all()
+    )
     rows = []
     for decision in chosen:
         alternative = (
             session.query(DispatchDecision)
-            .filter_by(run_id=run_id, load_id=decision.load_id, feasible=True)
+            .filter_by(organization_id=organization_id, run_id=run_id, load_id=decision.load_id, feasible=True)
             .filter(DispatchDecision.power_unit_id != decision.power_unit_id)
             .first()
         )
@@ -62,11 +73,15 @@ def main() -> None:
     now = datetime.now(timezone.utc)
 
     with SessionLocal() as session:
-        results = replay_week(session, route_provider, start_day=now.date(), cycles_per_day=1)
+        organization = get_or_create_organization(session, DEFAULT_ORGANIZATION_NAME)
+        organization_id = organization.id
+        session.commit()
 
-        print(f"Replayed {len(results)} cycles (1/day for 7 days).")
+        results = replay_week(session, organization_id, route_provider, start_day=now.date(), cycles_per_day=1)
+
+        print(f"Replayed {len(results)} cycles (1/day for 7 days) for organization {organization_id} ({DEFAULT_ORGANIZATION_NAME!r}).")
         for r in results:
-            m = build_run_metrics(session, r.run_id)
+            m = build_run_metrics(session, organization_id, r.run_id)
             empty_mile = f"{m.empty_mile_pct:.1%}" if m.empty_mile_pct is not None else "n/a"
             print(
                 f"  run {r.run_id}: units={r.n_units} loads={r.n_loads} "
@@ -78,15 +93,15 @@ def main() -> None:
         demo_run = next((r for r in results if r.assignments), results[0])
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = Path(tmp) / "overrides.csv"
-            n = make_synthetic_overrides_csv(session, demo_run.run_id, csv_path)
+            n = make_synthetic_overrides_csv(session, organization_id, demo_run.run_id, csv_path)
             if n == 0:
                 print("\nNo alternative feasible unit existed for any chosen load in this run — "
                       "no synthetic override to demonstrate. Try a larger seed.")
                 return
-            imported = import_overrides_csv(session, str(csv_path), now)
+            imported = import_overrides_csv(session, organization_id, str(csv_path), now)
             print(f"\nImported {imported} synthetic dispatcher override(s) for run {demo_run.run_id}.")
 
-            report = build_disagreement_report(session, demo_run.run_id)
+            report = build_disagreement_report(session, organization_id, demo_run.run_id)
             print(f"\nDisagreement report for run {demo_run.run_id}:")
             for row in report:
                 delta = f"${row.dollar_delta_cents / 100:,.2f}" if row.dollar_delta_cents is not None else "n/a"
