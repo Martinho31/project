@@ -21,6 +21,23 @@ from dispatch.db.models.hos import HosClock
 from dispatch.db.models.loads import Load, LoadRequirement, Stop
 from dispatch.db.models.reference import FacilityDwellStats, MarketValue
 from dispatch.db.models.telemetry import Position
+from dispatch.db.models.tenancy import Organization
+
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+
+def test_organization_name_is_unique(sqlite_session):
+    """Finding 4: get_or_create_organization looks up by name before
+    creating, but nothing at the DB level enforced uniqueness — a race or a
+    bug elsewhere could silently create duplicate-named orgs. A second
+    Organization row with a duplicate name must fail at commit."""
+    sqlite_session.add(Organization(name="Acme Trucking", created_at=datetime.now(timezone.utc)))
+    sqlite_session.commit()
+
+    sqlite_session.add(Organization(name="Acme Trucking", created_at=datetime.now(timezone.utc)))
+    with pytest.raises(IntegrityError):
+        sqlite_session.commit()
 
 
 def test_asset_split_round_trip(sqlite_session, org_id):
