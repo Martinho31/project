@@ -1,68 +1,97 @@
 # Handover notes
 
-**UPDATE 2 (2026-08-23): scope pivot — read this first.** All 5 build-prompt
-milestones are done (confirmed working end-to-end against real Postgres —
-see the "Milestone 5 complete" update below and `docs/DECISIONS.md`). But the
-user then clarified the actual goal: **this is a SaaS product to be sold to
-other trucking companies**, not an internal tool for one carrier. That's a
-real scope pivot, not a continuation of the build prompt.
+**UPDATE 3 (2026-08-29): multi-tenancy foundation is done — read this first.**
+All 5 build-prompt milestones AND the multi-tenancy pivot described below
+(UPDATE 2) are now complete, committed, and tested. 23 commits landed since
+UPDATE 2 was written; full test suite is **136 passing** (`pytest -q`, ~2 min
+against the real test DB layer — see Environment below).
 
-Handled via `superpowers:brainstorming` (architectural path): the user and I
-identified 6 independent sub-projects needed to reach that goal (multi-
-tenancy, dispatcher UI, accounts/auth, customer onboarding/data ingestion,
-billing, signup/marketing) and agreed to tackle **multi-tenancy first**,
-since almost everything else depends on it. The design was discussed and
-approved in chat, then written up as a full spec:
-
-**→ `docs/superpowers/specs/2026-08-23-multi-tenancy-design.md` — read this
-next, it's the actual next task.**
+What happened since UPDATE 2:
+- The multi-tenancy spec (`docs/superpowers/specs/2026-08-23-multi-tenancy-design.md`)
+  was approved and implemented in full via `superpowers:writing-plans` →
+  execution, per the process UPDATE 2 called for. Every tenant-owned table got
+  an `organization_id` FK, threaded explicitly (no ambient tenant context)
+  through every DB-touching function. Cross-tenant-leak tests exist for each
+  one. Full summary in `docs/DECISIONS.md`'s "Multi-tenancy" section.
+- A follow-up hardening pass then found and fixed 5 real bugs, each with a
+  regression test: a missing `organizations.name` UNIQUE constraint; CSV
+  overrides not validating `run_id`/`load_id` belong to the calling org (a
+  genuine cross-tenant leak vector); `coverage_rate` silently returning wrong
+  data for a run outside the org; a non-idempotent `seed_market_values`
+  (global reference data re-inserting rows and hitting an `IntegrityError`
+  when seeding a second organization same-day); and an `AttributeError` in
+  `_project_free_state` replaced with a clear error message.
+- **Database platform switched to hosted Supabase Postgres** (see
+  `docs/DECISIONS.md`'s "Database platform: Supabase" section), replacing the
+  locally-run/embedded-Postgres dev path as the normal way to develop. This is
+  a connection-string change only — nothing in the schema/ORM is
+  Supabase-specific. `example.env` shows the expected URI shape (Session
+  pooler, port 5432).
+- `docs/erd.md` was updated to reflect the new schema (organizations table,
+  Milestone 5's `deadhead_miles`/`loaded_miles` columns).
 
 **What's NOT done yet, in order:**
-1. **The user has not reviewed the written spec document itself** — they
-   approved the design conversationally in chat, then asked me to write it
-   up and hand over because they were running low on context, before the
-   skill's normal "user reviews the written spec" gate happened. **Don't
-   skip that gate** — surface the spec to the user (or whoever is acting for
-   them) and get explicit sign-off before proceeding, per
-   `superpowers:brainstorming`'s process.
-2. Once approved, the skill's process says the next and ONLY next step is
-   invoking `superpowers:writing-plans` to turn the spec into an
-   implementation plan. Do not jump straight to code.
-3. Then implement per that plan. Note the spec's "Open Questions" section
-   has two decisions explicitly deferred to implementation time (multi-
-   tenant runner architecture; whether `CostWeights` goes per-tenant) — ask
-   the user, don't guess.
-4. This is a real schema change touching ~16 tables. Follow the spec's
-   Testing Strategy section exactly — the cross-tenant-leak tests (two
-   organizations, prove queries never cross the boundary) are the actual
-   point of this sub-project, not just adding a column.
-
-**Nothing has been committed to git.** This whole project — all 5 milestones
-plus this spec — is sitting as uncommitted/untracked files (confirmed via
-`git status` mid-session). No one has asked me to commit, so I haven't. If
-you pick this up, that's a decision point for you: check with the user
-before making the first commit, and probably don't make it a commit that
-mixes "5 milestones of build-prompt work" with "start of multi-tenancy" —
-consider whether the user wants the build-prompt work committed as its own
-checkpoint first.
+1. **Pick the next SaaS sub-project.** The multi-tenancy design doc listed 6
+   independent sub-projects needed to sell this to other trucking companies;
+   multi-tenancy (the foundation) is now done. The other 5 — dispatcher UI,
+   accounts/auth, customer onboarding/data ingestion, billing,
+   signup/marketing — are still fully unstarted, each needing its own
+   `superpowers:brainstorming` pass before a spec/plan. `docs/DECISIONS.md`
+   notes Supabase Auth as worth considering when accounts/auth is scoped,
+   since it could reduce that sub-project's work — not decided or built yet.
+2. **Milestone 1's FMCSA ETHOS cross-validation** (~30 scenarios) is still
+   outstanding — needs a human/browser session against
+   `eld.fmcsa.dot.gov/HOSRuleTool`. Unrelated to multi-tenancy; low priority
+   but never actually done.
+3. **Milestone 4's performance gate is still open** (target p99 < 2s at
+   150×500, measured p50 ≈ 6.1s). User explicitly chose to move on rather
+   than keep chasing it — see `docs/DECISIONS.md`'s "Milestone 4 performance
+   gate" section. Don't silently "fix" this with a hard geographic cutoff;
+   that reintroduces an anti-pattern invariant 1 rules out.
+4. **`dispatch/seed/generate.py` is not idempotent** against a non-empty
+   database (fixed IDs like `CDL-100000` always get inserted, so reseeding
+   without a schema reset raises `UniqueViolation`). Distinct from the
+   `seed_market_values` idempotency bug fixed above. Low priority, noted but
+   not fixed.
+5. **Milestone 5's low-coverage finding is real, not a solver bug**: a fresh
+   shadow-replay demo shows coverage rate declining from 6.2% (day 1) to 3.2%
+   (day 7), with `EQUIPMENT_MISMATCH` (~41%) and `MISSED_APPOINTMENT` (~29%)
+   dominating infeasibility. Root cause is a `build_demand` gap (loads pile up
+   across days rather than clearing) — worth fixing before this could inform
+   a real rollout decision, but out of scope unless someone picks it up.
 
 ---
 
-**UPDATE 1: Milestone 5 is now complete** (CLI entrypoint, metrics/replay
-tests, and the gate demo all landed after this doc was written — see
-`docs/DECISIONS.md`'s "Milestone 5" section for what was found running it).
-Then a full end-to-end test was run on a clean reseed and passed (9,000
-`dispatch_decisions` = exactly 60×150, invariants 4 and 7 both confirmed by
-direct SQL query, not just by trusting the code). One rough edge found and
-documented, not fixed: `dispatch/seed/generate.py` is not idempotent against
-a non-empty database (it always inserts fixed IDs like `CDL-100000`, so
-reseeding without a schema reset fails with a `UniqueViolation`) — worth
-knowing about, low priority, unrelated to the multi-tenancy work above.
+**UPDATE 2 (2026-08-23, historical): scope pivot.** All 5 build-prompt
+milestones were done (confirmed working end-to-end against real Postgres —
+see the "Milestone 5 complete" update below and `docs/DECISIONS.md`). The
+user then clarified the actual goal: **this is a SaaS product to be sold to
+other trucking companies**, not an internal tool for one carrier. Handled via
+`superpowers:brainstorming` (architectural path): 6 independent sub-projects
+were identified (multi-tenancy, dispatcher UI, accounts/auth, customer
+onboarding/data ingestion, billing, signup/marketing), with multi-tenancy
+first since almost everything else depends on it. **This pivot is now done —
+see UPDATE 3 above.** The rest of this section is left for historical
+context only; do not re-do any of it.
+
+At the time this was written, the spec hadn't yet been reviewed by the user
+(only approved conversationally) and nothing had been committed to git. Both
+of those are resolved now: the spec was approved, implemented per
+`superpowers:writing-plans`, and everything is committed (see `git log`).
+
+---
+
+**UPDATE 1 (historical): Milestone 5 is complete** (CLI entrypoint,
+metrics/replay tests, and the gate demo all landed after this doc was first
+written — see `docs/DECISIONS.md`'s "Milestone 5" section for what was found
+running it). Then a full end-to-end test was run on a clean reseed and
+passed (9,000 `dispatch_decisions` = exactly 60×150, invariants 4 and 7 both
+confirmed by direct SQL query, not just by trusting the code).
 
 The rest of this file (below) is left as-is as a historical record of the
-environment/gotchas, which are still accurate. All 5 milestones from the
-build prompt are done; the *only* open work is the multi-tenancy pivot
-described above.
+environment/gotchas, which are still accurate except where UPDATE 3 above
+supersedes them (notably: Supabase replaced the embedded-Postgres dev path
+as primary).
 
 ---
 
@@ -80,84 +109,15 @@ next."
 | 1 — HOS engine | Done, gated. **One open item**: FMCSA ETHOS cross-validation (~30 scenarios) was never run — needs a human/browser session against `eld.fmcsa.dot.gov/HOSRuleTool`. |
 | 2 — Routing adapter | Done, gated. 78.7% cache hit rate demo'd. |
 | 3 — Cost model | Done, gated. All 8 terms unit-tested, breakdown-sums-exactly verified. |
-| 4 — Solver & dispatch cycle | Functionally done, all correctness tests pass (including the required greedy-failure and projected-availability cases). **Performance gate NOT met**: target p99 < 2s at 150×500, measured p50 ≈ 6.1s. User was asked and explicitly chose "move on to Milestone 5 now" over spending more time on it — see `docs/DECISIONS.md`'s "Milestone 4 performance gate" section for full root-cause writeup (compact synthetic geography, `dataclasses.replace()` fixed, multiprocessing tried and reverted — made things worse on Windows). |
-| 5 — Shadow mode | **In progress, this is where to resume.** See below. |
+| 4 — Solver & dispatch cycle | Functionally done, all correctness tests pass. **Performance gate NOT met**: target p99 < 2s at 150×500, measured p50 ≈ 6.1s. User explicitly chose "move on" over spending more time on it — see `docs/DECISIONS.md`'s "Milestone 4 performance gate" section. |
+| 5 — Shadow mode | Done, gated. CLI entrypoint, metrics/replay tests, and gate demo all landed. |
+| Multi-tenancy foundation | **Done.** See UPDATE 3 above. |
 
-Full test suite: **106 passing**, `pytest -q` takes ~4.5s. Run via `make test`
-(needs the venv's `python`/`pytest` on PATH — see Environment below) or
-directly with `.venv/Scripts/pytest.exe -q`.
-
-## Milestone 5 — exactly where it stands
-
-Built and tested:
-- `src/dispatch/shadow/overrides.py` — `import_overrides_csv()`, CSV → `dispatcher_overrides` rows. Tested (`tests/shadow/test_report_and_overrides.py`).
-- `src/dispatch/shadow/report.py` — `build_disagreement_report()`, the Milestone 5 gate's core logic: compares the solver's chosen pairing against a logged human override, dollar delta, and a stated reason (missing-constraint vs. genuinely-cheaper vs. infeasible-per-solver). Tested, 2 scenarios (cheaper human choice, infeasible human choice).
-- `src/dispatch/shadow/metrics.py` — `infeasibility_rate_by_reason`, `coverage_rate`, `projected_empty_mile_pct`, `solver_latency_ms`, `build_run_metrics`. **Not yet tested.**
-- `src/dispatch/shadow/runner.py` — `run_forever()`, the scheduled-loop runner. **Not yet tested**, not wired to a CLI entrypoint.
-- `src/dispatch/shadow/replay.py` — `replay_day()` / `replay_week()`. **Not yet tested**, no `__main__` block.
-
-Schema change made along the way: `dispatch_decisions` gained `deadhead_miles`
-and `loaded_miles` (float, nullable) columns — needed because
-`projected_empty_mile_pct` can't be computed from `cost_breakdown` (which is
-dollars, not miles, and must keep summing exactly to `cost_cents` per
-invariant 5). Updated in three places, all already done:
-`db/models/audit.py`, `alembic/versions/0001_initial_schema.py` (edited in
-place, not a new migration — see "schema evolution" note below), and
-`solver/types.py`'s `PairEvaluation` + `solver/feasibility.py` +
-`solver/cycle.py` populate/persist them. **If you add more schema fields
-during the rest of Milestone 5, keep editing migration `0001` in place**
-(this project is still pre-release; every prior milestone did the same
-rather than stacking incremental migrations — see DECISIONS.md's Milestone 0
-note). Remember to `alembic downgrade base && alembic upgrade head` and
-reseed after any such edit, on whatever Postgres you're using.
-
-### What's actually left to close Milestone 5's gate
-
-The build prompt's gate is: **"replay a seeded week and produce the
-disagreement report."** Concretely, still needed:
-
-1. **A `__main__` entrypoint in `replay.py`** (or a new `scripts/shadow_replay_demo.py`,
-   consistent with how every other milestone got a `scripts/*_demo.py`) that:
-   - Seeds a week if not already seeded (`python -m dispatch.seed.generate --days 7 --loads-per-day 150` —
-     **use the default 60-unit fleet for this, not the 150-unit perf-test config** — the perf
-     benchmark and the shadow-replay gate want different seed shapes).
-   - Calls `replay_week(session, route_provider, start_day, cycles_per_day=1)`.
-   - Generates a small synthetic overrides CSV (a handful of rows referencing
-     real `run_id`/`load_id`/`power_unit_id` values from the replay's own
-     `dispatch_decisions`, since there's no real historical dispatcher data
-     to import) — or hand-write one fixture CSV under `docs/` or `scripts/`
-     if that's simpler. The build prompt only requires the ingest *path* to
-     exist and be exercised, not real production override data.
-   - Calls `import_overrides_csv()`, then `build_disagreement_report()` for
-     each day's run(s), and prints the result (mirror the `explain_cost` /
-     `routing_cache_demo.py` style: plain, readable stdout).
-   - Wire this up as the `Makefile`'s `shadow-replay` target actually calling
-     it (currently the Makefile target references
-     `python -m dispatch.shadow.replay --days 7`, which will fail — `replay.py`
-     has no CLI parsing yet).
-2. **Tests for `metrics.py`** — at minimum, one test per function against
-   `sqlite_session`, following the exact pattern in
-   `tests/shadow/test_report_and_overrides.py` (a `DispatchRun` +
-   a few `DispatchDecision` rows, assert the computed rate/percentage).
-3. **A light integration test for `replay_day`/`replay_week`** — reuse the
-   fixture-building helpers already in `tests/solver/test_cycle.py`
-   (`_make_power_unit`, `_make_load`) to seed a tiny scenario across a couple
-   of days and assert `replay_week` produces the right number of
-   `DispatchRun` rows.
-4. Update `README.md` and `docs/DECISIONS.md` with a Milestone 5 section
-   (every prior milestone got one — follow that pattern) once the above is
-   done, then report the gate result to the user honestly (per how Milestone
-   4's gate miss was handled — don't fabricate a pass).
-
-None of this is architecturally uncertain — the hard design decisions for
-Milestone 5 were made in `report.py`'s reasoning already. It's straight
-execution from here.
+Full test suite: **136 passing**, `pytest -q` takes ~2 minutes. Run via
+`make test` (needs the venv's `python`/`pytest` on PATH — see Environment
+below) or directly with `.venv/Scripts/pytest.exe -q`.
 
 ## Environment — how to get back to a working state
-
-This machine has no system Python/Docker; everything runs through a project
-venv and an embedded (no-admin, no-Docker) Postgres. Full detail in
-`docs/DECISIONS.md`'s "Environment notes" section. Quick reference:
 
 ```bash
 # venv python/pytest/alembic are at:
@@ -165,32 +125,31 @@ venv and an embedded (no-admin, no-Docker) Postgres. Full detail in
 
 # make (GNU make via winget) is at:
 /c/Users/Admin/AppData/Local/Microsoft/WinGet/Packages/ezwinports.make_Microsoft.Winget.Source_8wekyb3d8bbwe/bin
+```
 
-# the embedded Postgres dev DB was KILLED partway through this session
-# (an accidental `Stop-Process python` during a benchmarking detour killed
-# it alongside a runaway benchmark process). Restart it:
-.venv/Scripts/python.exe scripts/devdb.py .devdb
-# then read its output file (or stdout if foregrounded) for the line:
-#   DEVDB_URI=postgresql://postgres:@127.0.0.1:<port>/postgres
-# the "dispatch" database already exists inside that data dir (.devdb/,
-# gitignored) IF it hadn't been dropped — check first:
-#   psql-equivalent: python -c "import psycopg; psycopg.connect('postgresql://postgres:@127.0.0.1:<port>/dispatch')"
-# if the dispatch DB is gone, recreate it (see docs/DECISIONS.md M0 section
-# for the exact CREATE DATABASE snippet) then:
-export DATABASE_URL="postgresql+psycopg://postgres:@127.0.0.1:<port>/dispatch"
+**Database: hosted Supabase Postgres is now the normal dev path** (switched
+2026-08-23, see `docs/DECISIONS.md`'s "Database platform: Supabase"
+section). Set `DATABASE_URL` in your local `.env` (gitignored) — see
+`example.env` for the expected URI shape (Session pooler, port 5432,
+`*.pooler.supabase.com`; not the Transaction pooler on 6543 or the
+IPv6-only Direct connection). Real credentials live only in each
+developer's local `.env`.
+
+```bash
 .venv/Scripts/python.exe -m alembic upgrade head
 .venv/Scripts/python.exe -m dispatch.seed.generate --days 7 --loads-per-day 150
 ```
 
-The automated `pytest` suite (106 tests) does **not** need any of the above —
-it's fully SQLite-based via `tests/conftest.py`'s `sqlite_session` fixture
-and runs offline in ~4.5s. Only the `scripts/*_demo.py` files and the
-Milestone 4 perf benchmark need the real Postgres.
+The automated `pytest` suite (136 tests) does **not** need any of the above
+— it's fully SQLite-based via `tests/conftest.py`'s `sqlite_session` fixture.
+Only the `scripts/*_demo.py` files and the Milestone 4 perf benchmark need a
+real Postgres.
 
-**Do not run `Stop-Process` / kill-by-name on `python` processes** — this
-session's devdb runs as a plain `python.exe` process indistinguishable by
-name from anything else; that's exactly how it got killed once already.
-Find it by port or PID if you need to stop it deliberately.
+`scripts/devdb.py` (an embedded, no-Docker, no-admin local Postgres) still
+exists as a **fully-offline fallback only** — demoted from primary since the
+Supabase switch. If you use it: do not run `Stop-Process` / kill-by-name on
+`python` processes, since a devdb run is indistinguishable by name from
+anything else — find it by port or PID if you need to stop it deliberately.
 
 ## Things NOT to re-litigate (already decided, with reasoning in DECISIONS.md)
 
@@ -209,3 +168,13 @@ Find it by port or PID if you need to stop it deliberately.
   silently "fix" by adding a hard geographic cutoff (that would reintroduce
   the exact filtering anti-pattern invariant 1 rules out — see DECISIONS.md
   for why this was explicitly rejected as a shortcut).
+- Isolation model is shared tables + `organization_id`, not
+  schema-per-tenant or database-per-tenant — chosen explicitly, don't
+  re-propose heavier isolation without a compliance requirement driving it.
+- No ambient/thread-local "current tenant" — every DB-touching function takes
+  an explicit `organization_id` parameter. This is deliberate defense against
+  cross-tenant leaks, not an oversight to "clean up."
+- `CostWeights` stays global, not per-tenant (YAGNI until a second real
+  tenant needs different weights). `run_forever` iterates all organizations
+  sequentially in one process, not per-tenant runner processes — both were
+  explicit decisions, not defaults left unexamined.
