@@ -52,3 +52,16 @@ alter table public.power_units enable row level security;
 create policy "power_units_select_own_org"
     on public.power_units for select
     using (organization_id = (select organization_id from public.profiles where id = auth.uid()));
+
+-- Realtime postgres_changes only delivers events for tables added to the
+-- supabase_realtime publication — without this, the dashboard's Realtime
+-- subscriptions (web/app/dashboard/LiveFeed.tsx, ExceptionsPanel.tsx) never
+-- fire and the UI silently falls back to its static initial snapshot (see
+-- final-review finding I1). dispatch_decisions is deliberately excluded:
+-- it fires one row per evaluated (load, power_unit) pair, hundreds+ per
+-- run, so ExceptionsPanel subscribes to dispatch_runs instead (one event
+-- per run) and re-fetches from there — see finding I3. Default replica
+-- identity (primary key only) is sufficient here: every subscriber refetches
+-- fresh rows via a normal select rather than relying on the payload's
+-- old/new column values, so `replica identity full` isn't needed.
+alter publication supabase_realtime add table public.loads, public.assignments, public.dispatch_runs;

@@ -18,20 +18,41 @@ export function ExceptionsPanel({
 
   useEffect(() => {
     const supabase = createClient();
+    // Bounded on purpose: dispatch_decisions can have hundreds+ rows per
+    // run, so we never query it unbounded (final-review finding I3). Get
+    // the current NEW load ids first, then ask only whether *those specific*
+    // loads have been evaluated at least once.
     const refetch = () => {
-      Promise.all([
-        supabase.from("loads").select("*").eq("status", "NEW").order("created_at", { ascending: false }),
-        supabase.from("dispatch_decisions").select("load_id"),
-      ]).then(([{ data: loads }, { data: decisions }]) => {
-        setExceptions(loads ?? []);
-        setEvaluatedLoadIds(new Set((decisions ?? []).map((row) => row.load_id)));
-      });
+      supabase
+        .from("loads")
+        .select("*")
+        .eq("status", "NEW")
+        .order("created_at", { ascending: false })
+        .then(({ data: loads }) => {
+          setExceptions(loads ?? []);
+          const loadIds = (loads ?? []).map((load) => load.id);
+          if (loadIds.length === 0) {
+            setEvaluatedLoadIds(new Set());
+            return;
+          }
+          supabase
+            .from("dispatch_decisions")
+            .select("load_id")
+            .in("load_id", loadIds)
+            .then(({ data: decisions }) => {
+              setEvaluatedLoadIds(new Set((decisions ?? []).map((row) => row.load_id)));
+            });
+        });
     };
 
     const channel = supabase
       .channel("loads-exceptions")
       .on("postgres_changes", { event: "*", schema: "public", table: "loads" }, refetch)
-      .on("postgres_changes", { event: "*", schema: "public", table: "dispatch_decisions" }, refetch)
+      // dispatch_runs, not dispatch_decisions: dispatch_decisions fires one
+      // event per evaluated (load, power_unit) pair — hundreds+ per run —
+      // while dispatch_runs fires once per run and is enough to know a new
+      // evaluation happened (final-review finding I1+I3).
+      .on("postgres_changes", { event: "*", schema: "public", table: "dispatch_runs" }, refetch)
       .subscribe();
 
     return () => {
