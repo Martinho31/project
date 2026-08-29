@@ -1,0 +1,34 @@
+-- Run via the Supabase SQL editor after api/dispatch_agent.py (Task 10) is
+-- deployed and you have its production URL. Requires the `pg_net` extension
+-- (enabled by default on Supabase projects) for the async HTTP call from a
+-- trigger. Replace <DISPATCH_AGENT_URL> below with the real deployed URL,
+-- e.g. https://<your-python-project>.vercel.app/api/dispatch_agent — this
+-- is a per-environment value, not something to hardcode in this repo.
+--
+-- Note: Alternatively, this can be configured through the Supabase dashboard's
+-- Database > Webhooks UI (Table: `loads`, Event: `Insert`, target: the same URL)
+-- instead of hand-written SQL — both produce the same underlying trigger; this
+-- script exists so the setup is reproducible/reviewable in version control
+-- rather than only living in dashboard clicks.
+
+create extension if not exists pg_net;
+
+create or replace function public.notify_dispatch_agent_of_new_load()
+returns trigger
+language plpgsql
+security definer
+as $$
+begin
+  perform net.http_post(
+    url := '<DISPATCH_AGENT_URL>',
+    body := jsonb_build_object('record', jsonb_build_object('id', new.id, 'organization_id', new.organization_id)),
+    headers := jsonb_build_object('Content-Type', 'application/json')
+  );
+  return new;
+end;
+$$;
+
+create trigger on_new_load_notify_dispatch_agent
+  after insert on public.loads
+  for each row
+  execute function public.notify_dispatch_agent_of_new_load();
