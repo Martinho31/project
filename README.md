@@ -126,6 +126,25 @@ worked exactly as architecture §12 predicts, though: `EQUIPMENT_MISMATCH`
 at ~41% is a real, actionable signal about the seeded fleet's dry-van/reefer
 mix. Full detail in `docs/DECISIONS.md`.
 
+## Dispatcher UI
+
+After `alembic upgrade head`, apply the Supabase-specific profiles/RLS
+script once per environment (not covered by Alembic — see
+`supabase/sql/002_profiles_and_rls.sql`'s header comment for why):
+
+```bash
+psql "$DATABASE_URL" -f supabase/sql/002_profiles_and_rls.sql
+```
+
+New users need a `profiles` row created (linking their Supabase Auth user
+id to an `organization_id`) before they can see any data — there's no
+self-service signup in v1 (see the spec's non-goals); insert this manually
+for now:
+
+```sql
+insert into public.profiles (id, organization_id) values ('<auth-user-uuid>', <organization_id>);
+```
+
 ## Swapping providers later
 
 - **ELD**: `EldProvider` interface (Milestone 1) will wrap HOS clock + position
