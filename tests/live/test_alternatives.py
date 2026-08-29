@@ -37,13 +37,15 @@ def test_ranked_alternatives_never_returns_another_organizations_decisions(sqlit
     org_a = make_organization("Org A")
     org_b = make_organization("Org B")
     run_a = _make_run(sqlite_session, org_a)
-    run_b = _make_run(sqlite_session, org_b)
-    sqlite_session.add_all([
-        DispatchDecision(organization_id=org_a, run_id=run_a.id, load_id=1, power_unit_id=1, feasible=True, chosen=False, cost_cents=1000),
-        DispatchDecision(organization_id=org_b, run_id=run_b.id, load_id=1, power_unit_id=2, feasible=True, chosen=False, cost_cents=1000),
-    ])
+    sqlite_session.add(
+        DispatchDecision(organization_id=org_a, run_id=run_a.id, load_id=1, power_unit_id=1, feasible=True, chosen=False, cost_cents=1000)
+    )
     sqlite_session.commit()
 
-    alternatives = ranked_alternatives(sqlite_session, org_a, run_a.id, load_id=1)
+    # Org B has no run/decisions of its own. Calling with org_a's real
+    # run_id/load_id but org_b's organization_id must return nothing, since
+    # without the organization_id filter this call would incorrectly return
+    # org A's data.
+    alternatives = ranked_alternatives(sqlite_session, org_b, run_a.id, load_id=1)
 
-    assert [d.power_unit_id for d in alternatives] == [1]
+    assert alternatives == []
