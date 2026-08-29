@@ -50,6 +50,7 @@ erDiagram
         datetime home_time_promised_by
         int target_weekly_miles
         string status
+        string email "nullable"
     }
 
     TRACTORS {
@@ -164,12 +165,13 @@ erDiagram
         int organization_id FK
         int load_id FK
         int power_unit_id FK
-        string state "TENTATIVE only in MVP"
+        string state "TENTATIVE -> COMMITTED (live) -> SUPERSEDED (overridden)"
         int planned_cost_cents
         int actual_cost_cents
         string created_by
         datetime created_at
         datetime committed_at
+        string override_reason "nullable"
     }
 
     ASSIGNMENT_STOPS {
@@ -194,6 +196,7 @@ erDiagram
         int solver_ms
         int total_cost_cents
         string mode "SHADOW in MVP"
+        string trigger_reason "NEW_LOAD or BACKLOG_SWEEP"
     }
 
     DISPATCH_DECISIONS }o--|| LOADS : considers

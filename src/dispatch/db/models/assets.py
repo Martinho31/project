@@ -41,6 +41,7 @@ class Driver(Base):
     home_time_promised_by: Mapped[datetime | None]
     target_weekly_miles: Mapped[int] = mapped_column(default=0)
     status: Mapped[DriverStatus] = mapped_column(SAEnum(DriverStatus, native_enum=False), default=DriverStatus.ACTIVE)
+    email: Mapped[str | None]
 
 
 class Tractor(Base):

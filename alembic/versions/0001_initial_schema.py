@@ -67,6 +67,7 @@ def upgrade() -> None:
         sa.Column("home_time_promised_by", sa.DateTime(timezone=True), nullable=True),
         sa.Column("target_weekly_miles", sa.Integer, nullable=False, server_default="0"),
         sa.Column("status", sa.String, nullable=False, server_default="ACTIVE"),
+        sa.Column("email", sa.String, nullable=True),
         sa.CheckConstraint("pay_type IN ('PER_MILE','HOURLY','PERCENTAGE')", name="ck_drivers_pay_type"),
         sa.CheckConstraint("status IN ('ACTIVE','ON_LEAVE','TERMINATED')", name="ck_drivers_status"),
         sa.UniqueConstraint("organization_id", "cdl_number", name="uq_drivers_org_cdl_number"),
@@ -195,8 +196,9 @@ def upgrade() -> None:
         sa.Column("created_by", sa.String, nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("committed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("override_reason", sa.String, nullable=True),
         sa.CheckConstraint(
-            "state IN ('TENTATIVE','OFFERED','COMMITTED','EN_ROUTE','COMPLETED','CANCELLED')",
+            "state IN ('TENTATIVE','OFFERED','COMMITTED','EN_ROUTE','COMPLETED','CANCELLED','SUPERSEDED')",
             name="ck_assignments_state",
         ),
     )
@@ -223,7 +225,9 @@ def upgrade() -> None:
         sa.Column("solver_ms", sa.Integer, nullable=False),
         sa.Column("total_cost_cents", sa.Integer, nullable=False),
         sa.Column("mode", sa.String, nullable=False),
+        sa.Column("trigger_reason", sa.String, nullable=False, server_default="NEW_LOAD"),
         sa.CheckConstraint("mode IN ('SHADOW','ADVISORY','AUTO')", name="ck_dispatch_runs_mode"),
+        sa.CheckConstraint("trigger_reason IN ('NEW_LOAD','BACKLOG_SWEEP')", name="ck_dispatch_runs_trigger_reason"),
     )
 
     op.create_table(

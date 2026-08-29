@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from dispatch.db.base import Base
-from dispatch.db.models.enums import DispatchRunMode, InfeasibilityReason
+from dispatch.db.models.enums import DispatchRunMode, InfeasibilityReason, TriggerReason
 
 
 class DispatchRun(Base):
@@ -24,6 +24,9 @@ class DispatchRun(Base):
     solver_ms: Mapped[int]
     total_cost_cents: Mapped[int]
     mode: Mapped[DispatchRunMode] = mapped_column(SAEnum(DispatchRunMode, native_enum=False))
+    trigger_reason: Mapped[TriggerReason] = mapped_column(
+        SAEnum(TriggerReason, native_enum=False), default=TriggerReason.NEW_LOAD
+    )
 
 
 class DispatchDecision(Base):

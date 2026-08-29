@@ -16,6 +16,7 @@ __all__ = [
     "DriverPayType", "DriverStatus", "AssetStatus", "EquipmentType",
     "SleeperSplitState", "DutyStatus", "LoadStatus", "StopType",
     "AppointmentType", "AssignmentState", "DispatchRunMode", "InfeasibilityReason",
+    "TriggerReason",
 ]
 
 
@@ -53,18 +54,25 @@ class StopType(str, enum.Enum):
 
 
 class AssignmentState(str, enum.Enum):
-    # Only TENTATIVE is produced by the MVP (shadow mode never commits).
-    # The rest exist so §6.3 (plan stability) and §7 (holds) have somewhere
-    # to land without a schema change. See TODOs at point of use.
+    # Only TENTATIVE is produced by the solver itself (run_dispatch_cycle).
+    # COMMITTED/SUPERSEDED are set by the live-agent path (dispatch.live) —
+    # see that package's docstring for the TENTATIVE -> COMMITTED -> SUPERSEDED
+    # lifecycle. OFFERED/EN_ROUTE/COMPLETED still await §6.3/§7 (TODOs above).
     TENTATIVE = "TENTATIVE"
     OFFERED = "OFFERED"
     COMMITTED = "COMMITTED"
     EN_ROUTE = "EN_ROUTE"
     COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"
+    SUPERSEDED = "SUPERSEDED"
 
 
 class DispatchRunMode(str, enum.Enum):
     SHADOW = "SHADOW"
     ADVISORY = "ADVISORY"
     AUTO = "AUTO"
+
+
+class TriggerReason(str, enum.Enum):
+    NEW_LOAD = "NEW_LOAD"
+    BACKLOG_SWEEP = "BACKLOG_SWEEP"

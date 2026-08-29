@@ -29,6 +29,7 @@ class Assignment(Base):
     created_by: Mapped[str]  # "SOLVER" or "DISPATCHER:{id}"
     created_at: Mapped[datetime]
     committed_at: Mapped[datetime | None]
+    override_reason: Mapped[str | None]
 
 
 class AssignmentStop(Base):
