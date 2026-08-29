@@ -3,5 +3,8 @@
     "api/dispatch_agent.py": { "runtime": "@vercel/python" },
     "api/dispatch_sweep.py": { "runtime": "@vercel/python" },
     "api/dispatch_override.py": { "runtime": "@vercel/python" }
-  }
+  },
+  "crons": [
+    { "path": "/api/dispatch_sweep", "schedule": "*/5 * * * *" }
+  ]
 }
