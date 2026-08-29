@@ -51,6 +51,34 @@ def test_override_assignment_supersedes_the_original_and_commits_the_alternative
     assert original.state == AssignmentState.SUPERSEDED
 
 
+def test_override_assignment_supersedes_all_committed_assignments_when_more_than_one_exists(sqlite_session, org_id):
+    """Simulates the race the reviewer identified in final-review finding
+    C3: two near-simultaneous live-agent runs for the same org both
+    committing before either sees the other's Load.status=COVERED write,
+    leaving two COMMITTED rows for the same load. override_assignment must
+    not crash (a plain .one_or_none() would raise MultipleResultsFound) and
+    must supersede every one found."""
+    run, alternative, _, original = _seed_run_with_decisions(sqlite_session, org_id)
+    duplicate_committed = Assignment(
+        organization_id=org_id, load_id=1, power_unit_id=4, state=AssignmentState.COMMITTED,
+        planned_cost_cents=1050, created_by="SOLVER", created_at=NOW, committed_at=NOW,
+    )
+    sqlite_session.add(duplicate_committed)
+    sqlite_session.commit()
+
+    new_assignment = override_assignment(
+        sqlite_session, org_id, user_id="user-123", run_id=run.id, load_id=1,
+        decision_id=alternative.id, now=NOW,
+    )
+
+    assert new_assignment.power_unit_id == 2
+    assert new_assignment.state == AssignmentState.COMMITTED
+    sqlite_session.refresh(original)
+    sqlite_session.refresh(duplicate_committed)
+    assert original.state == AssignmentState.SUPERSEDED
+    assert duplicate_committed.state == AssignmentState.SUPERSEDED
+
+
 def test_override_assignment_reason_is_optional(sqlite_session, org_id):
     run, alternative, _, _ = _seed_run_with_decisions(sqlite_session, org_id)
 

@@ -40,14 +40,21 @@ def override_assignment(
     if not decision.feasible:
         raise OverrideValidationError(f"decision {decision_id} is not feasible, cannot override to it")
 
-    current = session.scalars(
+    # Normally at most one COMMITTED assignment exists per load, but nothing
+    # in the schema enforces that (see final-review finding C3, deliberately
+    # not fixed with a DB constraint here) — two near-simultaneous live-agent
+    # runs for the same org can both commit before either sees the other's
+    # Load.status=COVERED write. .all() + loop supersedes every one found
+    # instead of crashing (a plain .one_or_none() would raise
+    # MultipleResultsFound) if that race is ever hit.
+    current_assignments = session.scalars(
         select(Assignment).where(
             Assignment.organization_id == organization_id,
             Assignment.load_id == load_id,
             Assignment.state == AssignmentState.COMMITTED,
         )
-    ).one_or_none()
-    if current is not None:
+    ).all()
+    for current in current_assignments:
         current.state = AssignmentState.SUPERSEDED
 
     new_assignment = Assignment(

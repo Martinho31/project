@@ -97,6 +97,14 @@ If you plan to have an agent create real `.env.local` files (not just
 examples) later, adjust this permission rule first and decide deliberately
 whether that's what you want — it exists for a reason.
 
+**`shadow/runner.py::run_forever` must NOT be run concurrently with the live
+agent once an organization goes live.** It writes a fresh TENTATIVE
+Assignment every cycle tick and never commits any of them, which is exactly
+what produces orphaned TENTATIVE rows for a load (final-review finding C3).
+`commit_covered_assignments` now cleans those orphans up as a defensive
+measure, but running both against the same data at once is still the
+scenario to avoid, not something to rely on cleanup for.
+
 **Manual steps still required before the dispatcher UI is truly live** (none
 of these are automatable by `pytest`/this plan — someone has to do them
 against a real Supabase + Vercel setup by hand):

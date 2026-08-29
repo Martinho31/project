@@ -89,6 +89,41 @@ def test_commit_covered_assignments_never_touches_another_organizations_assignme
     assert assignment_b.state == AssignmentState.TENTATIVE
 
 
+def test_commit_covered_assignments_cancels_orphaned_tentative_rows_for_the_same_load(sqlite_session, org_id):
+    """Simulates orphaned TENTATIVE rows left over from prior shadow-mode
+    ticks (shadow/runner.py::run_forever writes a fresh TENTATIVE Assignment
+    every cycle and never commits any of them) — see final-review finding
+    C3. commit_covered_assignments must still commit today's fresh row and
+    clean up the others rather than crashing or leaving them dangling."""
+    unit, driver = _make_power_unit(sqlite_session, org_id)
+    other_unit, _ = _make_power_unit(sqlite_session, org_id)
+    load = _make_load(sqlite_session, org_id)
+    orphan_1 = Assignment(
+        organization_id=org_id, load_id=load.id, power_unit_id=other_unit.id, state=AssignmentState.TENTATIVE,
+        planned_cost_cents=90_000, created_by="SOLVER", created_at=NOW - timedelta(minutes=2),
+    )
+    orphan_2 = Assignment(
+        organization_id=org_id, load_id=load.id, power_unit_id=other_unit.id, state=AssignmentState.TENTATIVE,
+        planned_cost_cents=95_000, created_by="SOLVER", created_at=NOW - timedelta(minutes=1),
+    )
+    fresh = Assignment(
+        organization_id=org_id, load_id=load.id, power_unit_id=unit.id, state=AssignmentState.TENTATIVE,
+        planned_cost_cents=100_000, created_by="SOLVER", created_at=NOW,
+    )
+    sqlite_session.add_all([orphan_1, orphan_2, fresh])
+    sqlite_session.commit()
+
+    committed = commit_covered_assignments(sqlite_session, org_id, {load.id: unit.id}, NOW)
+
+    assert len(committed) == 1
+    assert committed[0].id == fresh.id
+    assert committed[0].state == AssignmentState.COMMITTED
+    sqlite_session.refresh(orphan_1)
+    sqlite_session.refresh(orphan_2)
+    assert orphan_1.state == AssignmentState.CANCELLED
+    assert orphan_2.state == AssignmentState.CANCELLED
+
+
 def test_commit_covered_assignments_rejects_another_organizations_load_and_power_unit(sqlite_session, make_organization):
     """Feeds org A's real (load_id, power_unit_id) pair into a call made
     *as* org B. Unlike the sibling cross-tenant test above, load_id/power_unit_id
