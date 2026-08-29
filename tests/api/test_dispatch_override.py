@@ -10,6 +10,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "api"))
 from dispatch_override import app  # noqa: E402
 
 
+def test_dispatch_override_options_preflight_returns_204_with_cors_headers_when_configured():
+    with patch("dispatch_override.settings") as mock_settings:
+        mock_settings.web_app_origin = "https://example-web.vercel.app"
+        client = app.test_client()
+        response = client.options("/api/dispatch_override")
+
+    assert response.status_code == 204
+    assert response.headers["Access-Control-Allow-Origin"] == "https://example-web.vercel.app"
+    assert response.headers["Access-Control-Allow-Headers"] == "Authorization, Content-Type"
+    assert response.headers["Access-Control-Allow-Methods"] == "POST, OPTIONS"
+
+
+def test_dispatch_override_omits_cors_headers_when_web_app_origin_unset():
+    with patch("dispatch_override.settings") as mock_settings:
+        mock_settings.web_app_origin = None
+        client = app.test_client()
+        response = client.options("/api/dispatch_override")
+
+    assert response.status_code == 204
+    assert "Access-Control-Allow-Origin" not in response.headers
+
+
 def test_dispatch_override_rejects_a_missing_authorization_header():
     client = app.test_client()
     response = client.post("/api/dispatch_override", json={"run_id": 1, "load_id": 1, "decision_id": 1})

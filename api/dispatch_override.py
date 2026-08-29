@@ -9,11 +9,31 @@ from datetime import datetime, timezone
 
 from flask import Flask, jsonify, request
 
+from dispatch.config import settings
 from dispatch.db.base import SessionLocal
 from dispatch.live.auth import resolve_organization_id, verify_supabase_jwt
 from dispatch.live.override import OverrideValidationError, override_assignment
 
 app = Flask(__name__)
+
+
+@app.after_request
+def add_cors_headers(response):
+    """web/ and api/ are separate Vercel projects/origins by design (see this
+    module's docstring), so the browser's Content-Type/Authorization headers
+    on the override POST force a CORS preflight. Without these headers on
+    every response (including the OPTIONS preflight below), the browser
+    blocks the request before it's ever sent — see final-review finding C1."""
+    if settings.web_app_origin:
+        response.headers["Access-Control-Allow-Origin"] = settings.web_app_origin
+        response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+        response.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+    return response
+
+
+@app.route("/api/dispatch_override", methods=["OPTIONS"])
+def handle_override_preflight():
+    return "", 204
 
 
 @app.post("/api/dispatch_override")
