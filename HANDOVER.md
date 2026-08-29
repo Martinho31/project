@@ -9,6 +9,18 @@ this work** — this is still the `worktree-dispatcher-ui` branch in
 `.claude/worktrees/dispatcher-ui`; nothing here has merged yet. That's a
 merge decision for a human, not something this task does.
 
+**Status right now, as of this exact line:** all 19 tasks are done and
+individually reviewed. A final whole-branch review (dispatched on the most
+capable available model, covering integration/cross-cutting concerns a
+per-task review can't see — e.g. the full new-load and override flows
+traced end-to-end across tasks) is in progress against
+`git range cff9d32..7927dd6`. If you're reading this while that review is
+still running: check `.superpowers/sdd/2026-08-29-dispatcher-ui-implementation/progress.md`'s
+last lines for its outcome — either "ready to merge" (workspace gets
+deleted, branch handed to `superpowers:finishing-a-development-branch`), or
+one fix wave plus one scoped re-review if it found something, per the SDD
+process. Nothing below this paragraph has changed because of that review yet.
+
 **What was built, in full:**
 - **Schema**: `drivers.email`, `dispatch_runs.trigger_reason`
   (`new_load`|`backlog_sweep`), `assignments.state = 'SUPERSEDED'` (data-level
