@@ -1,5 +1,69 @@
 # Handover notes
 
+**UPDATE 4 (2026-08-29): dispatcher UI is mid-implementation — read this
+first if you're on the `worktree-dispatcher-ui` branch.** This branch is an
+isolated worktree (`.claude/worktrees/dispatcher-ui`, created via
+`superpowers:using-git-worktrees`) executing
+`docs/superpowers/plans/2026-08-29-dispatcher-ui-implementation.md` via
+`superpowers:subagent-driven-development`, on top of everything in UPDATE 3
+below. **master itself is untouched by this work** — nothing here has
+merged yet.
+
+**Where things stand, precisely:** Tasks 1-7 of the plan's 19 are complete,
+reviewed, and committed (each with a task-scoped spec+quality review; four
+of the seven needed one fix round). Task 8 (`dispatch.live.override`, the
+human-override write path) has landed and is in review as of this note.
+Tasks 9-19 have not started. **The authoritative, resumable record of
+exactly what's done is the SDD ledger**, not this file:
+`.superpowers/sdd/2026-08-29-dispatcher-ui-implementation/progress.md`
+(git-ignored, worktree-local). If you're picking this up cold — as another
+session, or after a compaction — read that ledger first; it names every
+commit, every review finding, and every ruling made along the way. This
+paragraph is a snapshot, that file is the source of truth.
+
+**What's been built so far** (all in `src/dispatch/live/`, a new package):
+`commit.py` (transitions the `TENTATIVE` `Assignment` rows `run_dispatch_cycle`
+already writes to `COMMITTED`, marks the `Load` `COVERED`), `notify.py`
+(Resend email, never raises), `agent.py` (`run_live_cycle`, the entrypoint
+tying the above together — note it deviates from the plan's literal text
+for `uncovered_load_ids`, a genuine bug in the plan itself found and fixed
+during implementation, ruled on and recorded in the ledger), `alternatives.py`
+(ranked feasible alternatives for the override panel), and `override.py`
+(the human-override write path, in review). Schema additions (`drivers.email`,
+`dispatch_runs.trigger_reason`, `assignments.state=SUPERSEDED` +
+`override_reason`) and `resend`/`PyJWT` deps + `Settings` fields also landed
+(Tasks 1-3).
+
+**A pattern worth knowing about if you resume this work:** four separate
+tasks (4, 6, 7, and — proactively, by the implementer itself before review —
+8) each initially had a cross-tenant test that passed *coincidentally*
+rather than structurally, because two organizations' test data happened to
+have different globally-unique IDs (a `run_id`, a primary key) that would
+have disambiguated the rows even with the `organization_id` filter deleted
+from the code under test. If you're implementing or reviewing any remaining
+task with a cross-tenant test, ask: "would this test still pass if the
+`organization_id` check were deleted from the code?" — if yes, it isn't
+proving what its name claims. Full detail and the fix pattern used each
+time is in the ledger.
+
+**To resume:** re-invoke `superpowers:subagent-driven-development` with the
+plan file path; it reads the ledger, sees Tasks 1-8 have completion lines,
+and resumes at Task 9 (or wherever the ledger's last unfinished entry left
+off — a fix-round-in-progress resumes that round, per the skill).
+
+**What's still fully manual/unbuilt regardless of how far the plan gets**:
+the Supabase-side `profiles` table + RLS policies (Task 12) and the new-load
+Postgres trigger (Task 14) are raw SQL scripts checked into `supabase/sql/`,
+not something `pytest` or this plan's automation applies — someone has to
+run them against a real Supabase project by hand, and insert the first
+`profiles` row manually (no self-service signup exists). The exact Vercel
+Python runtime convention used for `api/*.py` (Flask WSGI apps) is based on
+documented patterns, not verified against a live deploy — Task 19's
+HANDOVER.md update (not yet reached) is supposed to flag this explicitly
+again once the plan completes, but it's worth knowing now too.
+
+---
+
 **UPDATE 3 (2026-08-29): multi-tenancy foundation is done — read this first.**
 All 5 build-prompt milestones AND the multi-tenancy pivot described below
 (UPDATE 2) are now complete, committed, and tested. 23 commits landed since
