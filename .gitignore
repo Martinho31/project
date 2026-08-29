@@ -15,3 +15,5 @@ dispatch.db
 .vscode/
 .devdb/
 .worktrees/
+
+.superpowers/
