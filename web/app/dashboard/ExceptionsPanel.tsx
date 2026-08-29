@@ -1,0 +1,65 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
+import type { Load } from "@/lib/types";
+
+const STALE_MINUTES = 10; // matches api/dispatch_sweep.py's 5-minute cron — two missed sweeps
+
+export function ExceptionsPanel({
+  initialExceptions,
+  initialEvaluatedLoadIds,
+}: {
+  initialExceptions: Load[];
+  initialEvaluatedLoadIds: number[];
+}) {
+  const [exceptions, setExceptions] = useState(initialExceptions);
+  const [evaluatedLoadIds, setEvaluatedLoadIds] = useState(new Set(initialEvaluatedLoadIds));
+
+  useEffect(() => {
+    const supabase = createClient();
+    const refetch = () => {
+      Promise.all([
+        supabase.from("loads").select("*").eq("status", "NEW").order("created_at", { ascending: false }),
+        supabase.from("dispatch_decisions").select("load_id"),
+      ]).then(([{ data: loads }, { data: decisions }]) => {
+        setExceptions(loads ?? []);
+        setEvaluatedLoadIds(new Set((decisions ?? []).map((row) => row.load_id)));
+      });
+    };
+
+    const channel = supabase
+      .channel("loads-exceptions")
+      .on("postgres_changes", { event: "*", schema: "public", table: "loads" }, refetch)
+      .on("postgres_changes", { event: "*", schema: "public", table: "dispatch_decisions" }, refetch)
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  return (
+    <section style={{ border: "1px solid #e5484d", borderRadius: 8, padding: 16 }}>
+      <h2>Needs you ({exceptions.length})</h2>
+      {exceptions.length === 0 && <p>Nothing outstanding.</p>}
+      <ul style={{ listStyle: "none", padding: 0 }}>
+        {exceptions.map((load) => {
+          const neverEvaluated = !evaluatedLoadIds.has(load.id);
+          const ageMinutes = (Date.now() - new Date(load.created_at).getTime()) / 60_000;
+          const isStale = neverEvaluated && ageMinutes > STALE_MINUTES;
+          return (
+            <li key={load.id} style={{ padding: "8px 0", borderBottom: "1px solid #eee" }}>
+              {load.reference_number}:{" "}
+              {isStale
+                ? "no dispatch run yet — may indicate a failed trigger, check api/dispatch_agent.py logs"
+                : neverEvaluated
+                ? "waiting for the next run"
+                : "no feasible driver"}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
