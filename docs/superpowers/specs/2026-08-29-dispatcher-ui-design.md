@@ -72,14 +72,20 @@ Vercel Function (Python runtime) — "dispatch-agent"
   run_dispatch_cycle(session, organization_id, ...) the same way
   shadow/runner.py already does, but writes are live (not shadow):
         │
-        ├─ success → writes DispatchRun + DispatchDecision (as today,
-        │            one row per evaluated pair, audit trail only),
-        │            PLUS commits an Assignment row for the chosen
-        │            pair (state=COMMITTED, created_by='SOLVER',
-        │            committed_at=now) — this Assignment IS the live
-        │            operational record; sends assignment email (Resend)
-        └─ infeasible/error → writes DispatchRun marked failed/partial
-                               with the reason, no Assignment, no email
+        ├─ covered loads → run_dispatch_cycle already writes a
+        │            TENTATIVE Assignment per chosen pair (existing
+        │            behavior, unchanged); the live wrapper transitions
+        │            each to COMMITTED (created_by='SOLVER',
+        │            committed_at=now) and sets the Load's status to
+        │            COVERED — this Assignment IS the live operational
+        │            record; sends assignment email (Resend)
+        └─ uncovered loads (no feasible/affordable pair this cycle) →
+                               DispatchDecision rows already record why
+                               (feasible=false + reason, as today); Load
+                               stays status=NEW, no Assignment, no email
+                               — surfaces as an exception until the next
+                               trigger (new load event or backlog sweep)
+                               resolves it
         ▼
 Supabase Postgres (single source of truth)
         ▲
@@ -131,10 +137,15 @@ assignment decisions.
   `TENTATIVE`/`OFFERED`/`COMMITTED`/`EN_ROUTE`/`COMPLETED`/`CANCELLED`) — set
   on the agent's prior `Assignment` for a load when a human override commits
   a replacement. Per `enums.py`'s own documented pattern (`native_enum=False`),
-  this is a data-level change, not a schema migration. No other changes needed
-  to `assignments` — `created_by` already accepts `"SOLVER"` or
-  `"DISPATCHER:{id}"` per its existing docstring, and `committed_at` already
-  exists for exactly this purpose. `dispatch_decisions` is unchanged — it
+  this is a data-level change, not a schema migration. `created_by` already
+  accepts `"SOLVER"` or `"DISPATCHER:{id}"` per its existing docstring, and
+  `committed_at` already exists for exactly this purpose — both already
+  populated by `run_dispatch_cycle` today (it writes `created_by="SOLVER"`
+  on every `TENTATIVE` Assignment already; only the live wrapper's
+  TENTATIVE→COMMITTED transition and the override path are new behavior).
+- `assignments.override_reason TEXT` (new, nullable) — the override panel's
+  optional free-text reason field has nowhere else to live.
+  `dispatch_decisions` is unchanged — it
   stays purely the solver's evaluated-pairs audit log, which the UI queries
   (filtered by `run_id`, `feasible=True`, ordered by `cost_cents`) to build
   the override panel's ranked-alternatives list and the agent's reasoning
@@ -182,22 +193,26 @@ patterns from the split-view/override-panel decisions above.
 
 ## Error handling
 
-- **Solver raises or reports infeasibility** — caught in the Vercel Function,
-  written as a failed/partial `DispatchRun` with the reason, no email sent,
-  surfaces in the exceptions panel. This is the normal, expected path for a
-  load with no feasible driver — not treated as a bug.
-- **Function times out or errors before writing anything** — the triggering
-  load is left with no `DispatchRun`. The UI needs a staleness check ("load
-  posted >N minutes ago, no run yet") so a silent failure surfaces as an
-  exception too, rather than looking like nothing happened.
+- **Solver reports infeasibility for a load** (no affordable/feasible pair
+  this cycle) — this is already the normal path today: `DispatchDecision`
+  rows record every evaluated pair and why, `DispatchRun` is written
+  regardless. Nothing new to build here — the load's `status` simply stays
+  `NEW` (no `Assignment` created for it), which is exactly what the
+  exceptions panel and the backlog sweep both key off. Not treated as a bug.
+- **Function raises/times out before `run_dispatch_cycle` commits anything**
+  — no `DispatchRun` gets written at all for that trigger. The UI needs a
+  staleness check ("load posted >N minutes ago, no run yet") so this
+  surfaces as an exception too, rather than looking like nothing happened.
 - **Email send fails** (Resend error) — the assignment itself still stands
-  (already written/live); shown as a small "notification failed" badge on
-  that row, not blocking or reverting the assignment.
+  (already committed); shown as a small "notification failed" badge on that
+  row, not blocking or reverting the assignment.
 - **Driver has no email on file** — same badge treatment as an email-send
   failure; the assignment is still made.
-- **Two people override the same load near-simultaneously** — last-write-wins
-  via the `overrides_decision_id` chain is accepted for v1; not worth
-  optimistic-locking machinery until observed as a real problem.
+- **Two people override the same load near-simultaneously** — last write
+  wins: whichever override transaction commits second finds the load's
+  `Assignment` already `SUPERSEDED`-or-`COMMITTED` by the other and simply
+  supersedes it again. Accepted for v1; not worth optimistic-locking
+  machinery until observed as a real problem.
 - **Backlog sweep and a new-load webhook fire for the same organization at
   close to the same time** — both call the same `run_dispatch_cycle`
   entrypoint; acceptable to let both run (worst case, one finds nothing left
@@ -208,9 +223,10 @@ patterns from the split-view/override-panel decisions above.
 - Vercel Function / trigger handler: unit tests using the existing
   `sqlite_session` fixture pattern, mocking the webhook payload — assert it
   calls `run_dispatch_cycle` with the correct `organization_id`, and covers
-  both the success path (writes `DispatchRun`+`DispatchDecision`, commits an
-  `Assignment` with `created_by='SOLVER'`, sends email) and the
-  infeasible/error path (writes failed run, no `Assignment`, no email).
+  both the covered-load path (transitions the `Assignment` written by
+  `run_dispatch_cycle` from `TENTATIVE` to `COMMITTED`, `created_by='SOLVER'`,
+  sends email) and the uncovered-load path (`DispatchDecision` rows record
+  the reason as today, no `Assignment` transition, no email).
 - Cross-tenant tests for every new piece, consistent with the rest of the
   codebase: the trigger handler, the backlog sweep, and the override write
   path each get an "org A's event never touches org B's data" test.
@@ -273,14 +289,15 @@ Still open, not resolved by this spec:
 ## Definition of done for this sub-project
 
 - Migration applies cleanly (up and down) with the new columns
-  (`drivers.email`, `dispatch_runs.trigger_reason`) and the new
-  `assignments.state = 'SUPERSEDED'` check-constraint value.
+  (`drivers.email`, `dispatch_runs.trigger_reason`, `assignments.override_reason`)
+  and the new `assignments.state = 'SUPERSEDED'` check-constraint value.
 - Postgres trigger + Supabase webhook fire on new-load INSERT and reach the
   Vercel Function.
-- The Vercel Function runs a live dispatch cycle end-to-end: writes real
-  `DispatchDecision` rows, commits a real `Assignment`
-  (`created_by='SOLVER'`), and sends a real email on success; writes a
-  failed/partial run, no `Assignment`, and no email on infeasibility/error.
+- The Vercel Function runs a live dispatch cycle end-to-end: for a covered
+  load, transitions its `Assignment` from `TENTATIVE` to `COMMITTED`
+  (`created_by='SOLVER'`) and sends a real email; for an uncovered load, the
+  existing `DispatchDecision` rows record why and no email is sent — that
+  load surfaces as an exception until resolved.
 - The backlog sweep runs on a schedule and only touches organizations with
   outstanding exceptions.
 - Next.js UI: split-view dashboard (exceptions panel + live feed) reflects
