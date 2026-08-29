@@ -1,7 +1,10 @@
 # Dispatcher UI design
 
-**Status:** Approved by user in chat (2026-08-29). Next step: `writing-plans`
-to produce an implementation plan.
+**Status:** Approved by user in chat (2026-08-29). One correction made during
+planning (2026-08-29), also approved: the live/override write path uses the
+existing `assignments` table instead of new `dispatch_decisions` columns —
+see the note in Data model changes and Screens below. Next step:
+`writing-plans` to produce an implementation plan.
 
 ## Context
 
@@ -69,10 +72,14 @@ Vercel Function (Python runtime) — "dispatch-agent"
   run_dispatch_cycle(session, organization_id, ...) the same way
   shadow/runner.py already does, but writes are live (not shadow):
         │
-        ├─ success → writes DispatchRun + DispatchDecision
-        │            (source='agent'), sends assignment email (Resend)
+        ├─ success → writes DispatchRun + DispatchDecision (as today,
+        │            one row per evaluated pair, audit trail only),
+        │            PLUS commits an Assignment row for the chosen
+        │            pair (state=COMMITTED, created_by='SOLVER',
+        │            committed_at=now) — this Assignment IS the live
+        │            operational record; sends assignment email (Resend)
         └─ infeasible/error → writes DispatchRun marked failed/partial
-                               with the reason, sends no email
+                               with the reason, no Assignment, no email
         ▼
 Supabase Postgres (single source of truth)
         ▲
@@ -81,11 +88,17 @@ Supabase Postgres (single source of truth)
 Next.js app (Vercel) — dispatcher-facing UI
   - Supabase Auth (email/password, scoped to organization_id)
   - Split-view dashboard: always-visible exceptions panel + live
-    assignment feed
+    assignment feed (reads committed Assignments, joined to their
+    DispatchDecision for cost/reasoning context)
   - Override action → side panel (agent's reasoning, ranked
-    alternative drivers, optional reason) → writes a NEW
-    DispatchDecision (source='human_override', overrides_decision_id
-    = the agent's original)
+    alternative drivers, optional reason) → writes a NEW Assignment
+    row (state=COMMITTED, created_by='DISPATCHER:{user_id}',
+    committed_at=now) for the chosen alternative; the agent's prior
+    Assignment for that load transitions to a new state=SUPERSEDED
+    (distinct from CANCELLED, which means the load itself was
+    cancelled, not reassigned) — this reuses the assignments table's
+    own state machine rather than adding parallel columns to
+    dispatch_decisions
 
 Separate, low-frequency path (closes the "driver becomes available"
 gap — see Open Questions in the prior spec's spirit, resolved here):
@@ -114,11 +127,18 @@ assignment decisions.
   backfilled for existing seeded drivers; a driver without an email simply
   gets no notification (surfaced as a badge, not an error — see Error
   handling).
-- `dispatch_decisions.source` — new enum column, `agent` | `human_override`.
-- `dispatch_decisions.overrides_decision_id` — new nullable FK to another
-  `dispatch_decisions.id`, set only when `source = 'human_override'`. Lets
-  the UI show "agent chose X, human changed to Y" without losing the agent's
-  original decision.
+- `assignments.state` gains a new value, `SUPERSEDED` (alongside the existing
+  `TENTATIVE`/`OFFERED`/`COMMITTED`/`EN_ROUTE`/`COMPLETED`/`CANCELLED`) — set
+  on the agent's prior `Assignment` for a load when a human override commits
+  a replacement. Per `enums.py`'s own documented pattern (`native_enum=False`),
+  this is a data-level change, not a schema migration. No other changes needed
+  to `assignments` — `created_by` already accepts `"SOLVER"` or
+  `"DISPATCHER:{id}"` per its existing docstring, and `committed_at` already
+  exists for exactly this purpose. `dispatch_decisions` is unchanged — it
+  stays purely the solver's evaluated-pairs audit log, which the UI queries
+  (filtered by `run_id`, `feasible=True`, ordered by `cost_cents`) to build
+  the override panel's ranked-alternatives list and the agent's reasoning
+  display, but never writes to directly from the UI.
 - `dispatch_runs.trigger_reason` — new small enum/text column: `new_load` |
   `backlog_sweep`. Lets the UI (and anyone debugging) see why a given run
   happened.
@@ -144,12 +164,17 @@ and rejected) risked exactly that.
 **Override flow — side panel with full context.** Clicking "Override" (on a
 live assignment) or "Resolve" (on an exception) opens a side panel showing:
 the load, the agent's chosen driver and its cost reasoning (cost, empty
-miles), every other feasible driver ranked by the solver's own cost delta,
-an "Assign" action per alternative, and an optional free-text reason field.
-This mirrors the disagreement-report data `shadow/report.py` already
-produces — same underlying reasoning, surfaced live instead of retrospective.
-An inline-dropdown alternative (faster but shows less context) was
-considered and rejected in favor of this fuller view.
+miles, read from that `DispatchDecision` row), every other feasible driver
+ranked by cost (a fresh query over `DispatchDecision` rows for the same
+`run_id`/`load_id`, `feasible=True`, ordered by `cost_cents` — not
+`shadow/report.py`'s `build_disagreement_report`, which is a different,
+retrospective CSV-override report, not a live ranked-alternatives view), an
+"Assign" action per alternative, and an optional free-text reason field.
+Confirming writes a new `Assignment` (`state=COMMITTED`,
+`created_by='DISPATCHER:{user_id}'`) and marks the agent's prior Assignment
+for that load `state=SUPERSEDED`. An inline-dropdown alternative (faster but
+shows less context) was considered and rejected in favor of this fuller
+view.
 
 Nav structure, driver/load list screens, and settings/auth screens are not
 visually validated — normal implementation-time detail, follow existing
@@ -183,16 +208,19 @@ patterns from the split-view/override-panel decisions above.
 - Vercel Function / trigger handler: unit tests using the existing
   `sqlite_session` fixture pattern, mocking the webhook payload — assert it
   calls `run_dispatch_cycle` with the correct `organization_id`, and covers
-  both the success path (writes `DispatchRun`+`DispatchDecision`, sends
-  email) and the infeasible/error path (writes failed run, no email).
+  both the success path (writes `DispatchRun`+`DispatchDecision`, commits an
+  `Assignment` with `created_by='SOLVER'`, sends email) and the
+  infeasible/error path (writes failed run, no `Assignment`, no email).
 - Cross-tenant tests for every new piece, consistent with the rest of the
   codebase: the trigger handler, the backlog sweep, and the override write
   path each get an "org A's event never touches org B's data" test.
 - Backlog sweep: test that it only re-runs organizations with an outstanding
   exception, and that it uses `trigger_reason='backlog_sweep'`.
-- Override write path: test that overriding writes a *new* `DispatchDecision`
-  with `source='human_override'` and `overrides_decision_id` pointing at the
-  original, and that the original decision is untouched.
+- Override write path: test that overriding writes a *new* `Assignment` with
+  `created_by='DISPATCHER:{user_id}'` and `state='COMMITTED'`, that the
+  agent's original `Assignment` for that load transitions to
+  `state='SUPERSEDED'`, and that the ranked-alternatives query only returns
+  `feasible=True` decisions from the correct `run_id`.
 - Next.js/UI: component-level tests for the override panel (correct
   alternatives shown, reason field optional, confirm writes the right
   shape) rather than full e2e for v1.
@@ -222,9 +250,17 @@ Resolved by the user on 2026-08-29, before plan-writing began:
   accounts/auth (invites, roles, billing) stays separate future work.
 - **Driver notification: RESOLVED — simple email, in scope for this
   sub-project.** Not deferred, not a full driver portal.
-- **Override data model: RESOLVED — new `DispatchDecision` row per override**,
-  agent's original preserved as history via `overrides_decision_id`, not an
-  in-place update.
+- **Override data model: RESOLVED — new `Assignment` row per override**
+  (`state=COMMITTED`, `created_by='DISPATCHER:{user_id}'`), agent's prior
+  `Assignment` transitions to a new `SUPERSEDED` state, not an in-place
+  update. Corrected during planning (2026-08-29, approved) from the
+  originally-specced `dispatch_decisions.source`/`overrides_decision_id`
+  columns: the codebase already has an `assignments` table purpose-built for
+  this exact "who committed this, and when" distinction (`created_by`'s
+  existing docstring literally says `"SOLVER"` or `"DISPATCHER:{id}"`), and
+  `dispatch_decisions` is documented as the solver's evaluated-pairs audit
+  log, not the operational record — reusing it as the live/override record
+  would have fought its own schema intent.
 
 Still open, not resolved by this spec:
 
@@ -237,19 +273,21 @@ Still open, not resolved by this spec:
 ## Definition of done for this sub-project
 
 - Migration applies cleanly (up and down) with the new columns
-  (`drivers.email`, `dispatch_decisions.source`,
-  `dispatch_decisions.overrides_decision_id`, `dispatch_runs.trigger_reason`).
+  (`drivers.email`, `dispatch_runs.trigger_reason`) and the new
+  `assignments.state = 'SUPERSEDED'` check-constraint value.
 - Postgres trigger + Supabase webhook fire on new-load INSERT and reach the
   Vercel Function.
 - The Vercel Function runs a live dispatch cycle end-to-end: writes real
-  `DispatchDecision` rows and sends a real email on success; writes a
-  failed/partial run and no email on infeasibility/error.
+  `DispatchDecision` rows, commits a real `Assignment`
+  (`created_by='SOLVER'`), and sends a real email on success; writes a
+  failed/partial run, no `Assignment`, and no email on infeasibility/error.
 - The backlog sweep runs on a schedule and only touches organizations with
   outstanding exceptions.
 - Next.js UI: split-view dashboard (exceptions panel + live feed) reflects
   data live via Supabase Realtime; override side panel shows agent
-  reasoning + ranked alternatives + optional reason, and writes a new
-  `DispatchDecision` correctly.
+  reasoning + ranked alternatives + optional reason, and commits a new
+  `Assignment` (`created_by='DISPATCHER:{user_id}'`) while superseding the
+  agent's prior one, correctly.
 - Minimal Supabase Auth gates the UI per `organization_id`.
 - All tests in the Testing Strategy section above exist and pass, including
   cross-tenant isolation tests for every new piece.
