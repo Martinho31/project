@@ -402,4 +402,105 @@ was decided and built:
   across tenants ever matters.
 - **Explicitly out of scope for this sub-project** (each needs its own
   brainstorming pass later, per the spec): dispatcher-facing UI,
-  accounts/auth, customer self-service onboarding, billing, signup/marketing.
+  accounts/auth, customer onboarding/data ingestion, billing,
+  signup/marketing.
+
+## Dispatcher UI (live agent + override UI)
+
+Second of the six SaaS sub-projects identified in the multi-tenancy pivot
+above (dispatcher UI). Full design in
+`docs/superpowers/specs/2026-08-29-dispatcher-ui-design.md`, implemented per
+`docs/superpowers/plans/2026-08-29-dispatcher-ui-implementation.md` (19
+tasks, all complete — see `HANDOVER.md`'s UPDATE 5 for the final status).
+Summary of what was decided and built:
+
+- **Product framing: an agentic dispatcher, not a review UI.** The solver's
+  output *is* the operational plan — new loads get assigned to a driver
+  automatically, live, using the existing cost-based solver
+  (`run_dispatch_cycle`, unchanged). A person's role shifts from doing the
+  dispatching to overseeing it: watching live assignments and overriding any
+  that look wrong. This is a materially different product than "a UI for
+  reviewing solver suggestions."
+- **Assignment lifecycle: TENTATIVE → COMMITTED → (optionally) SUPERSEDED**,
+  all on the existing `assignments` table. `run_dispatch_cycle` already
+  writes a `TENTATIVE` Assignment per chosen pair (unchanged Milestone 4
+  behavior); the new live wrapper (`dispatch.live.commit`) transitions each
+  to `COMMITTED` (`created_by='SOLVER'`, `committed_at=now`) and flips the
+  Load to `status=COVERED`. A human override (`dispatch.live.override`)
+  writes a *new* `Assignment` row (`state=COMMITTED`,
+  `created_by='DISPATCHER:{user_id}'`) for the chosen alternative and
+  transitions the agent's prior Assignment for that load to a new
+  `SUPERSEDED` state — distinct from `CANCELLED`, which means the load
+  itself was cancelled, not reassigned. Uncovered loads get no Assignment at
+  all; they stay `status=NEW` and surface as an exception until the next
+  trigger (new load event or backlog sweep) resolves them.
+- **Correction made during planning: reused `assignments`, not new
+  `dispatch_decisions` columns.** The spec's own header records this as a
+  correction from an earlier draft. `dispatch_decisions` stays exactly what
+  it already was — the solver's evaluated-pairs audit log (`feasible`,
+  `cost_cents`, reason) — queried read-only by the UI to build the override
+  panel's ranked-alternatives list and reasoning display, but never written
+  to from the UI. Reusing `assignments`' own existing state machine
+  (`created_by`, `committed_at` already existed for exactly this purpose)
+  avoided adding a parallel, redundant set of columns to a table whose job
+  was already well-defined and tested. The only additions were
+  `assignments.state = 'SUPERSEDED'` (a data-level enum value, not a schema
+  migration — per `enums.py`'s existing `native_enum=False` pattern) and
+  `assignments.override_reason TEXT` (new, nullable — the override panel's
+  free-text reason field had nowhere else to live).
+- **Two-Vercel-project architecture.** `api/` (three Python Vercel
+  Functions — `dispatch_agent.py` the new-load webhook, `dispatch_sweep.py`
+  the Cron backlog sweep, `dispatch_override.py` the JWT-gated human-override
+  write endpoint) and `web/` (the Next.js dispatcher-facing app) are deployed
+  as two separate Vercel projects, not one. Both are thin entrypoints around
+  the existing `dispatch` package (`run_dispatch_cycle`, `build_supply`,
+  `build_demand` — the same functions `shadow/runner.py` already calls) and
+  Supabase Postgres is the only thing they share, via direct DB access plus
+  Supabase Realtime for the UI's live updates (no polling, no new backend
+  API layer between them). Chosen to match the stack (Next.js + Vercel,
+  direct Supabase, no new persistent worker process to host/monitor) and to
+  keep the tested Milestone 3/4 solver logic as the single source of truth
+  for assignment decisions — the Vercel Functions import `dispatch` directly
+  rather than reimplementing any of it behind an API.
+- **Backlog-sweep design for the driver-availability gap.** A driver
+  becoming available (finishing a load, coming back from a break) is not a
+  DB event with an obvious trigger the way a new `loads` INSERT is; building
+  one would mean new event-driven infrastructure for a genuinely rare-ish
+  case. v1 resolves this with a low-frequency, narrowly-scoped alternative
+  instead: a Vercel Cron job (`api/dispatch_sweep.py`, `dispatch.live.sweep`)
+  re-runs `run_dispatch_cycle` only for organizations with at least one
+  outstanding "no feasible driver" exception — not a full sweep of every
+  organization, just retrying the current backlog — using the same
+  dispatch-agent code path as the webhook trigger. Explicitly deferred (per
+  the spec's non-goals): true event-driven triggering for "driver becomes
+  available" as a new DB event; that remains future work if the sweep's
+  latency ever proves too coarse.
+- **Recurring cross-tenant-test-coincidental-pass pattern (5 instances, all
+  fixed) — a real lesson about this codebase's tests, not just this
+  sub-project's.** Across Tasks 4, 6, 7, 9, and 8 (the last two caught
+  proactively by the implementer before review), a newly-written
+  cross-tenant/scoping test initially passed for the wrong reason: some
+  *other* globally-unique field in the test data (a primary key, a `run_id`,
+  or simply "the other org has zero rows of any kind") happened to
+  disambiguate the result even with the actual `organization_id` filter
+  deleted from the code under test. The test read as proving tenant
+  isolation but was structurally incapable of catching a broken filter. The
+  fix pattern each time was the same: reuse the *same* real row identifiers
+  (load id, run id, PK) across both organizations in the test, so only the
+  `organization_id` argument differs — that's the only way a passing
+  assertion actually proves the filter is load-bearing. The generalizable
+  question, worth asking of every future cross-tenant test in this
+  codebase: "would this test still pass if the relevant `organization_id`
+  check were deleted from the code?" — if yes, the test isn't proving what
+  its name claims, no matter how many rows or assertions it has. Full
+  per-task detail lives in the (worktree-local, git-ignored) SDD ledger,
+  `.superpowers/sdd/2026-08-29-dispatcher-ui-implementation/progress.md`.
+- **Explicitly out of scope / deferred, matching the spec's non-goals**:
+  full accounts/auth (invites, role management, billing tie-in) — only
+  enough Supabase-Auth login to gate the UI per-organization was built; a
+  driver-facing app/portal (drivers get an email, not a screen); SMS
+  notifications (email only, via Resend); true event-driven "driver becomes
+  available" triggering (see backlog-sweep above); and the other four SaaS
+  sub-projects from the multi-tenancy pivot (accounts/auth, customer
+  onboarding/data ingestion, billing, signup/marketing) — each still needs
+  its own `superpowers:brainstorming` pass.

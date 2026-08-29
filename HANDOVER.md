@@ -1,5 +1,140 @@
 # Handover notes
 
+**UPDATE 5 (2026-08-29): dispatcher UI is DONE — read this first.** All 19
+tasks of `docs/superpowers/plans/2026-08-29-dispatcher-ui-implementation.md`
+are complete, reviewed, and committed (this supersedes UPDATE 4 below, which
+was written mid-Task-18; UPDATE 4 is left in place as historical record, same
+as UPDATE 3 was left below UPDATE 4). **master itself is still untouched by
+this work** — this is still the `worktree-dispatcher-ui` branch in
+`.claude/worktrees/dispatcher-ui`; nothing here has merged yet. That's a
+merge decision for a human, not something this task does.
+
+**What was built, in full:**
+- **Schema**: `drivers.email`, `dispatch_runs.trigger_reason`
+  (`new_load`|`backlog_sweep`), `assignments.state = 'SUPERSEDED'` (data-level
+  enum value, not a migration) and `assignments.override_reason TEXT` — all
+  on migration `0001` edited in place, per this project's established
+  pre-release pattern.
+- **`src/dispatch/live/`** (new package): `commit.py`
+  (TENTATIVE→COMMITTED), `notify.py` (Resend email, never raises),
+  `agent.py` (`run_live_cycle`, the live-cycle entrypoint), `alternatives.py`
+  (ranked feasible alternatives for the override panel), `override.py` (the
+  human-override write path), `sweep.py` (the backlog sweep), and `auth.py`
+  (Supabase JWT verification — adversarially security-reviewed, held up
+  clean: algorithm allowlist present, audience checked, every failure mode
+  traced to fail closed).
+- **Three Vercel Python Functions under `api/`**: `dispatch_agent.py`
+  (new-load webhook), `dispatch_sweep.py` (Cron backlog sweep),
+  `dispatch_override.py` (JWT-gated write endpoint), plus `vercel.json`.
+- **Two raw SQL scripts under `supabase/sql/`**: `profiles` table + RLS read
+  policies, and the new-load Postgres trigger + `pg_net` webhook — both
+  independently schema-verified against the Alembic migration during review.
+- **The full Next.js app under `web/`**: scaffold + Supabase client
+  utilities, login page + route-guarding middleware, the split-view
+  dashboard (always-visible exceptions panel with three-way staleness
+  classification, plus a live assignment feed, both Supabase-Realtime-driven),
+  and the override side panel (ranked alternatives, optional reason field,
+  calls `api/dispatch_override.py`) with Vitest component tests.
+- **Full-suite verification, run fresh for this update**:
+  `.venv/Scripts/pytest.exe -q` → **172 passed**, 4 warnings (all
+  `InsecureKeyLengthWarning` from short test-only JWT secrets in
+  `tests/live/test_auth.py`, harmless). `cd web && npm run test` → **5
+  passed** (`OverridePanel.test.tsx`). `npm run build` → production build
+  succeeded (`/dashboard`, `/login`, middleware all compiled clean).
+
+**A pattern worth knowing about if you touch this codebase's tests again**
+(carried forward from UPDATE 4, now fully resolved): five separate tasks (4,
+6, 7, 9, and — proactively, before review — 8) each initially had a
+cross-tenant/scoping test that passed *coincidentally* rather than
+structurally, because two organizations' (or two subjects') test data
+happened to have some other globally-unique field (a `run_id`, a primary
+key, or just "one side has zero rows of any kind") that would have
+disambiguated the result even with the real scoping filter deleted from the
+code under test. All 5 were caught and fixed (2 by the reviewer, 2 by the
+implementer proactively self-catching before review, 1 during the
+pre-execution self-consistency scan). The lesson that's worth keeping past
+this sub-project: the only test that actually proves an `organization_id`
+filter is load-bearing is one that reuses the *same* real row identifiers
+across both organizations and varies only the org argument. Ask "would this
+test still pass if the relevant check were deleted from the code?" — if
+yes, it isn't proving what its name claims. Full detail and the fix pattern
+used each time is in the SDD ledger,
+`.superpowers/sdd/2026-08-29-dispatcher-ui-implementation/progress.md`
+(git-ignored, worktree-local).
+
+**The `.env.*` permission-guardrail gap is still real and still
+unresolved.** This machine's Claude Code permission settings
+(`C:/Users/Admin/.claude/settings.json`) have a deny rule blocking any tool
+— Read, Write, Bash, PowerShell — from touching `.env.*` files, including a
+plain example/template file with no real secrets. `web/.env.local.example`
+(specified in Task 15) still does not exist in the repo; it was independently
+re-confirmed blocked in this task too — no agent in this session can create
+it. **A human needs to create `web/.env.local.example` by hand**, with
+exactly this content:
+
+```
+# From your Supabase project's Settings > API.
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+
+# The deployed URL of the separate api/ Vercel project (Tasks 10-13).
+NEXT_PUBLIC_DISPATCH_OVERRIDE_URL=
+```
+
+If you plan to have an agent create real `.env.local` files (not just
+examples) later, adjust this permission rule first and decide deliberately
+whether that's what you want — it exists for a reason.
+
+**Manual steps still required before the dispatcher UI is truly live** (none
+of these are automatable by `pytest`/this plan — someone has to do them
+against a real Supabase + Vercel setup by hand):
+1. Apply both `supabase/sql/*.sql` scripts against the real Supabase project
+   (`psql "$DATABASE_URL" -f supabase/sql/002_profiles_and_rls.sql` and
+   `003_new_load_webhook_trigger.sql`, or run them in the Supabase SQL
+   editor) — not covered by Alembic, see each script's own header comment
+   for why.
+2. Insert a `profiles` row for the first real user by hand — there is no
+   self-service signup in v1 (explicit non-goal). See `README.md`'s
+   Dispatcher UI section for the exact `insert into public.profiles ...` SQL.
+3. Create `web/.env.local.example` per the exact content above, then each
+   developer's real `web/.env.local` from it.
+4. Deploy **both** Vercel projects (`api/` and `web/` are separate projects,
+   not one — see `docs/DECISIONS.md`'s "Dispatcher UI" section for why) with
+   their respective env vars: `api/` needs `DATABASE_URL`,
+   `resend_api_key`/`resend_from_address`, `supabase_jwt_secret`; `web/`
+   needs the three vars in the template above.
+5. Wire the real `RouteProvider` in `api/dispatch_agent.py` and
+   `api/dispatch_sweep.py` — both currently use `StubRouteProvider`
+   (haversine × 1.25), matching every other automated code path in this
+   project (see `README.md`'s "Swapping providers later" section); swapping
+   to `ValhallaRouteProvider` (or a real ELD/routing integration) for a live
+   deployment is a config change, not a rewrite, but hasn't been done.
+6. Confirm the exact Vercel Python runtime convention (`api/*.py` as Flask
+   WSGI apps, per `vercel.json` and each function's own `requirements.txt`)
+   against Vercel's *current* docs at deploy time — this was implemented
+   against documented patterns, not verified against a live deploy, since no
+   deploy has happened yet in this session.
+7. Run the manual end-to-end verification in `README.md`'s new "Manual
+   verification" subsection (insert a real load, confirm the webhook fires,
+   confirm the email arrives, confirm the dashboard updates live via
+   Realtime) — the equivalent of the shadow-mode gate demo every prior
+   milestone got. Not yet run; requires a live Supabase + Vercel deployment
+   per steps 1-4 above.
+
+**What's still deferred, per the spec's own non-goals** (unchanged from
+UPDATE 4, not touched by this sub-project and not expected to be): full
+accounts/auth (invites, role management, billing tie-in — only enough
+Supabase-Auth login to gate the UI per-organization was built); a
+driver-facing app/portal (drivers get an email, not a screen); true
+event-driven "driver becomes available" triggering (v1 uses the periodic
+backlog sweep instead — see `docs/DECISIONS.md`); and the other four SaaS
+sub-projects from the original multi-tenancy pivot (accounts/auth, customer
+onboarding/data ingestion, billing, signup/marketing) — each still needs its
+own `superpowers:brainstorming` pass before a spec/plan, per UPDATE 3's
+original list below.
+
+---
+
 **UPDATE 4 (2026-08-29): dispatcher UI is mid-implementation — read this
 first if you're on the `worktree-dispatcher-ui` branch.** This branch is an
 isolated worktree (`.claude/worktrees/dispatcher-ui`, created via

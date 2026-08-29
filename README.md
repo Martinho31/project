@@ -145,6 +145,32 @@ for now:
 insert into public.profiles (id, organization_id) values ('<auth-user-uuid>', <organization_id>);
 ```
 
+### Manual verification
+
+The automated suite (`pytest`, Vitest) covers unit- and integration-level
+behavior, but there's no automated end-to-end test against a real Supabase +
+Vercel deployment — the equivalent of the shadow-mode gate demo every prior
+milestone got. Once both Vercel projects (`api/` and `web/`) are deployed
+with their env vars and the SQL scripts above are applied, verify the full
+live loop by hand:
+
+1. **Insert a real load** against the real Supabase project (either via the
+   app that originates loads, or a direct `insert into loads (...)`) for an
+   organization that has at least one available driver.
+2. **Confirm the webhook fires `api/dispatch_agent.py`** — check the
+   Vercel Function's logs for the invocation, and confirm a new
+   `dispatch_runs` row appears with `trigger_reason='new_load'`.
+3. **Confirm an email arrives** at the assigned driver's `drivers.email`
+   address (via Resend) with the load details.
+4. **Confirm the dashboard reflects the assignment live**, with no manual
+   refresh — the `web/` app's live feed is Supabase-Realtime-driven, so the
+   new `COMMITTED` Assignment should appear within a second or two of the
+   webhook completing.
+
+If a load has no feasible driver, confirm instead that it surfaces in the
+"Needs you" exceptions panel rather than silently disappearing, and that it
+clears once the backlog sweep (or a new trigger) resolves it.
+
 ## Swapping providers later
 
 - **ELD**: `EldProvider` interface (Milestone 1) will wrap HOS clock + position
