@@ -19,10 +19,18 @@ create policy "profiles_select_own"
     using (id = auth.uid());
 
 -- Every tenant-owned table the dispatcher UI reads from directly (writes
--- all go through the Vercel Python Functions under api/, which use the
--- service-role key and bypass RLS — see Task 10-12's rationale) gets one
--- SELECT policy: only rows whose organization_id matches the caller's own
--- profiles.organization_id.
+-- all go through the Vercel Python Functions under api/ — see Task 10-12's
+-- rationale) gets one SELECT policy: only rows whose organization_id
+-- matches the caller's own profiles.organization_id.
+--
+-- Correction (final-review finding I6): the write paths under api/ do NOT
+-- use a service-role key. They connect via a plain DATABASE_URL SQLAlchemy
+-- connection (dispatch.db.base.SessionLocal) — the same connection string
+-- Alembic, the seed scripts, shadow/runner.py, and now the live agent all
+-- use. Whether RLS is bypassed for those writes depends entirely on which
+-- Postgres role that connection string authenticates as. Verify that role's
+-- RLS behavior deliberately before ever enabling FORCE ROW LEVEL SECURITY,
+-- or before granting a more-restricted role to that URL.
 alter table public.assignments enable row level security;
 create policy "assignments_select_own_org"
     on public.assignments for select

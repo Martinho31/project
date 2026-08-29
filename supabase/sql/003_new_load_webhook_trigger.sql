@@ -17,6 +17,17 @@
 -- produce the same underlying trigger; this script exists so the setup is
 -- reproducible/reviewable in version control rather than only living in
 -- dashboard clicks.
+--
+-- Note (final-review finding I7): the WHEN clause below scopes the trigger
+-- to new.status = 'NEW' — every seeded/newly-inserted load defaults to NEW
+-- today, so this doesn't change current semantics, but it makes the
+-- trigger's intent explicit and future-proofs against any insert path that
+-- might insert a load with a different initial status. It is NOT a bulk-
+-- import gate: a WHEN clause can't distinguish "one seed call inserting 500
+-- rows" from "500 individual real loads" (src/dispatch/seed/generate.py
+-- would still fire one webhook + one full dispatch cycle per seeded load).
+-- If bulk-import volume ever becomes a real concern, disable this trigger
+-- for the duration of the import instead of relying on WHEN alone.
 
 create extension if not exists pg_net;
 
@@ -41,4 +52,5 @@ $$;
 create trigger on_new_load_notify_dispatch_agent
   after insert on public.loads
   for each row
+  when (new.status = 'NEW')
   execute function public.notify_dispatch_agent_of_new_load();

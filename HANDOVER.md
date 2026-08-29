@@ -133,7 +133,20 @@ against a real Supabase + Vercel setup by hand):
    WSGI apps, per `vercel.json` and each function's own `requirements.txt`)
    against Vercel's *current* docs at deploy time — this was implemented
    against documented patterns, not verified against a live deploy, since no
-   deploy has happened yet in this session.
+   deploy has happened yet in this session. **Two specific unverified risks
+   flagged by the final whole-branch review (finding I5), neither fixable
+   without an actual Vercel deploy this environment can't perform:**
+   (a) `vercel.json`'s `"runtime": "@vercel/python"` has no pinned version —
+   confirm Vercel's current syntax still accepts this unversioned form before
+   relying on it. (b) `api/requirements.txt`'s `-e .` pulls the *entire*
+   `dispatch` package's dependency set (including `ortools`, alone ~100MB)
+   into all three of these small functions. This risks the deployment bundle
+   exceeding Vercel's Python function size limit, and is unnecessary bloat —
+   `api/dispatch_agent.py`/`dispatch_sweep.py`/`dispatch_override.py` only
+   actually need a small slice of `dispatch` (db models/session, `live/`,
+   `routing/stub`), not the solver. Before a real deploy, replace `-e .`
+   with a hand-picked, slimmer dependency list for `api/` specifically —
+   do not assume the full `pyproject.toml` dependency set is required here.
 7. Run the manual end-to-end verification in `README.md`'s new "Manual
    verification" subsection (insert a real load, confirm the webhook fires,
    confirm the email arrives, confirm the dashboard updates live via
