@@ -9,47 +9,76 @@ isolated worktree (`.claude/worktrees/dispatcher-ui`, created via
 below. **master itself is untouched by this work** — nothing here has
 merged yet.
 
-**Where things stand, precisely:** Tasks 1-7 of the plan's 19 are complete,
-reviewed, and committed (each with a task-scoped spec+quality review; four
-of the seven needed one fix round). Task 8 (`dispatch.live.override`, the
-human-override write path) has landed and is in review as of this note.
-Tasks 9-19 have not started. **The authoritative, resumable record of
-exactly what's done is the SDD ledger**, not this file:
+**Where things stand, precisely (last refreshed mid-Task-18):** Tasks 1-17
+of the plan's 19 are complete, reviewed, and committed. Task 18 (the
+override side panel + Vitest component tests — the last major frontend
+piece) is in progress. Only Task 19 (docs/final verification) will remain
+after it. **The authoritative, resumable record of exactly what's done is
+the SDD ledger**, not this file:
 `.superpowers/sdd/2026-08-29-dispatcher-ui-implementation/progress.md`
 (git-ignored, worktree-local). If you're picking this up cold — as another
 session, or after a compaction — read that ledger first; it names every
 commit, every review finding, and every ruling made along the way. This
 paragraph is a snapshot, that file is the source of truth.
 
-**What's been built so far** (all in `src/dispatch/live/`, a new package):
-`commit.py` (transitions the `TENTATIVE` `Assignment` rows `run_dispatch_cycle`
-already writes to `COMMITTED`, marks the `Load` `COVERED`), `notify.py`
-(Resend email, never raises), `agent.py` (`run_live_cycle`, the entrypoint
-tying the above together — note it deviates from the plan's literal text
-for `uncovered_load_ids`, a genuine bug in the plan itself found and fixed
-during implementation, ruled on and recorded in the ledger), `alternatives.py`
-(ranked feasible alternatives for the override panel), and `override.py`
-(the human-override write path, in review). Schema additions (`drivers.email`,
-`dispatch_runs.trigger_reason`, `assignments.state=SUPERSEDED` +
-`override_reason`) and `resend`/`PyJWT` deps + `Settings` fields also landed
-(Tasks 1-3).
+**What's been built, backend (`src/dispatch/live/`, a new package):**
+`commit.py` (TENTATIVE→COMMITTED assignment transitions), `notify.py`
+(Resend email, never raises), `agent.py` (`run_live_cycle`, the live-cycle
+entrypoint — deviates from the plan's literal text for `uncovered_load_ids`,
+a genuine bug in the plan itself found and fixed during implementation,
+ruled on in the ledger), `alternatives.py` (ranked feasible alternatives),
+`override.py` (the human-override write path), and `auth.py` (Supabase JWT
+verification — this one got an explicit adversarial security review, not
+just a spec-compliance pass; it held up clean: algorithm allowlist present,
+audience checked, every failure mode traced to fail closed). Schema
+additions and `resend`/`PyJWT` deps also landed (Tasks 1-3).
 
-**A pattern worth knowing about if you resume this work:** four separate
-tasks (4, 6, 7, and — proactively, by the implementer itself before review —
-8) each initially had a cross-tenant test that passed *coincidentally*
-rather than structurally, because two organizations' test data happened to
-have different globally-unique IDs (a `run_id`, a primary key) that would
-have disambiguated the rows even with the `organization_id` filter deleted
-from the code under test. If you're implementing or reviewing any remaining
-task with a cross-tenant test, ask: "would this test still pass if the
-`organization_id` check were deleted from the code?" — if yes, it isn't
-proving what its name claims. Full detail and the fix pattern used each
-time is in the ledger.
+**What's been built, infrastructure:** three Python Vercel Functions under
+`api/` (`dispatch_agent.py` the new-load webhook, `dispatch_sweep.py` the
+Cron backlog sweep, `dispatch_override.py` the JWT-gated write endpoint),
+`vercel.json`, and two raw SQL scripts under `supabase/sql/` (`profiles`
+table + RLS read policies, and the new-load Postgres trigger + `pg_net`
+webhook) — both independently schema-verified against the Alembic
+migration during review, not just trusted from the implementer's claim.
+
+**What's been built, frontend (`web/`, a new Next.js App Router app):**
+scaffold + Supabase client utilities (Task 15), login page + route-guarding
+middleware (Task 16), the split-view dashboard — an always-visible
+exceptions panel (with three-way staleness classification: evaluated
+infeasible / never-evaluated-but-recent / never-evaluated-and-stale, the
+last one flagging a possible failed webhook) plus a live assignment feed,
+both Supabase-Realtime-driven (Task 17). Task 18 (in progress) adds the
+override side panel that calls `api/dispatch_override.py`.
+
+**A pattern worth knowing about if you touch this codebase's tests again:**
+five separate tasks (4, 6, 7, 9, and — proactively, before review — 8) each
+initially had a cross-tenant/scoping test that passed *coincidentally*
+rather than structurally, because two organizations' (or two subjects')
+test data happened to have some other globally-unique field (a `run_id`, a
+primary key, or just "one side has zero rows of any kind") that would have
+disambiguated the result even with the real scoping filter deleted from the
+code under test. Ask: "would this test still pass if the relevant check
+were deleted from the code?" — if yes, it isn't proving what its name
+claims. Full detail and the fix pattern used each time is in the ledger.
+
+**A real environment constraint hit mid-plan, not a code issue:** this
+machine's Claude Code permission settings (`C:/Users/Admin/.claude/settings.json`)
+have a deny rule blocking any tool — Read, Write, Bash, PowerShell — from
+touching `.env.*` files. This means `web/.env.local.example` (a template
+with no real secrets, specified in Task 15) could not be created by any
+agent in this session, including the controller session itself (verified
+directly, not just trusted from a subagent's claim). **You need to create
+it by hand** — exact two-line-per-var content is in Task 15's brief
+(`.superpowers/sdd/.../task-15-brief.md`, Step 7) or just ask whoever
+resumes this to regenerate it from `docs/superpowers/plans/2026-08-29-dispatcher-ui-implementation.md`'s
+Task 15 section. If you plan to have an agent create real `.env.local`
+files (not just examples) later, you'll need to adjust this permission rule
+first and decide if that's actually what you want — it exists for a reason.
 
 **To resume:** re-invoke `superpowers:subagent-driven-development` with the
-plan file path; it reads the ledger, sees Tasks 1-8 have completion lines,
-and resumes at Task 9 (or wherever the ledger's last unfinished entry left
-off — a fix-round-in-progress resumes that round, per the skill).
+plan file path; it reads the ledger, sees which tasks have completion
+lines, and resumes at the first one without one (or mid-fix-round, if the
+ledger's last entry is a fix round rather than a completion line).
 
 **What's still fully manual/unbuilt regardless of how far the plan gets**:
 the Supabase-side `profiles` table + RLS policies (Task 12) and the new-load
@@ -58,8 +87,8 @@ not something `pytest` or this plan's automation applies — someone has to
 run them against a real Supabase project by hand, and insert the first
 `profiles` row manually (no self-service signup exists). The exact Vercel
 Python runtime convention used for `api/*.py` (Flask WSGI apps) is based on
-documented patterns, not verified against a live deploy — Task 19's
-HANDOVER.md update (not yet reached) is supposed to flag this explicitly
+documented patterns, not verified against a live deploy. Task 19 (docs/
+final verification, not yet reached) is supposed to flag this explicitly
 again once the plan completes, but it's worth knowing now too.
 
 ---
