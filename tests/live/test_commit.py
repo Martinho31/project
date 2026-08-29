@@ -2,6 +2,9 @@
 Assignment rows to COMMITTED and marking the Load covered."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+from sqlalchemy.exc import NoResultFound
+
 from dispatch.db.models.assignments import Assignment
 from dispatch.db.models.enums import AssignmentState, DriverPayType, EquipmentType, LoadStatus, StopType, AppointmentType
 from dispatch.db.models.assets import Driver, Facility, PowerUnit, Tractor, Trailer
@@ -84,3 +87,27 @@ def test_commit_covered_assignments_never_touches_another_organizations_assignme
 
     sqlite_session.refresh(assignment_b)
     assert assignment_b.state == AssignmentState.TENTATIVE
+
+
+def test_commit_covered_assignments_rejects_another_organizations_load_and_power_unit(sqlite_session, make_organization):
+    """Feeds org A's real (load_id, power_unit_id) pair into a call made
+    *as* org B. Unlike the sibling cross-tenant test above, load_id/power_unit_id
+    here genuinely belong to org A's own TENTATIVE assignment — so this only
+    fails to match if the organization_id clause in commit_covered_assignments'
+    query is actually applied. Without that clause, this call would incorrectly
+    commit org A's assignment and cover org A's load under an org B call."""
+    org_a = make_organization("Org A")
+    org_b = make_organization("Org B")
+    unit_a, _ = _make_power_unit(sqlite_session, org_a)
+    load_a = _make_load(sqlite_session, org_a)
+    assignment_a = Assignment(organization_id=org_a, load_id=load_a.id, power_unit_id=unit_a.id, state=AssignmentState.TENTATIVE, planned_cost_cents=1, created_by="SOLVER", created_at=NOW)
+    sqlite_session.add(assignment_a)
+    sqlite_session.commit()
+
+    with pytest.raises(NoResultFound):
+        commit_covered_assignments(sqlite_session, org_b, {load_a.id: unit_a.id}, NOW)
+
+    sqlite_session.refresh(assignment_a)
+    sqlite_session.refresh(load_a)
+    assert assignment_a.state == AssignmentState.TENTATIVE
+    assert load_a.status == LoadStatus.NEW

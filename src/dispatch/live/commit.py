@@ -31,7 +31,9 @@ def commit_covered_assignments(
         assignment.state = AssignmentState.COMMITTED
         assignment.committed_at = now
 
-        load = session.get(Load, load_id)
+        load = session.scalars(
+            select(Load).where(Load.id == load_id, Load.organization_id == organization_id)
+        ).one()
         load.status = LoadStatus.COVERED
 
         committed.append(assignment)
