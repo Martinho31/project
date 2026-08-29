@@ -20,16 +20,41 @@ export function OverridePanel({ loadId, onClose }: { loadId: number; onClose: ()
 
   useEffect(() => {
     const supabase = createClient();
+    // Scoped to the load's CURRENT run, matching alternatives.py's own
+    // scoping exactly (final-review finding I2). A load evaluated across
+    // multiple runs (the normal backlog-sweep case) would otherwise show a
+    // merged, potentially-stale list — costs computed under different HOS
+    // clocks/positions from different points in time. First find the run
+    // that produced the currently-live (chosen) assignment, then scope
+    // alternatives to that same run_id. A load with no chosen decision at
+    // all (an exception — by definition, no feasible pair) legitimately has
+    // no run to scope to, so it shows no alternatives either.
     supabase
       .from("dispatch_decisions")
-      .select("id, run_id, power_unit_id, cost_cents, deadhead_miles, feasible, chosen")
+      .select("id, run_id, power_unit_id, cost_cents, deadhead_miles")
       .eq("load_id", loadId)
+      .eq("chosen", true)
+      .order("run_id", { ascending: false })
+      .limit(1)
       .then(({ data }) => {
-        const rows = (data ?? []) as (DecisionRow & { feasible: boolean; chosen: boolean })[];
-        setChosen(rows.find((r) => r.chosen) ?? null);
-        setAlternatives(
-          rows.filter((r) => r.feasible && !r.chosen).sort((a, b) => a.cost_cents - b.cost_cents)
-        );
+        const chosenRow = ((data ?? []) as DecisionRow[])[0] ?? null;
+        setChosen(chosenRow);
+        if (chosenRow === null) {
+          setAlternatives([]);
+          return;
+        }
+
+        supabase
+          .from("dispatch_decisions")
+          .select("id, run_id, power_unit_id, cost_cents, deadhead_miles")
+          .eq("run_id", chosenRow.run_id)
+          .eq("load_id", loadId)
+          .eq("feasible", true)
+          .eq("chosen", false)
+          .order("cost_cents", { ascending: true })
+          .then(({ data: altData }) => {
+            setAlternatives((altData ?? []) as DecisionRow[]);
+          });
       });
   }, [loadId]);
 
@@ -71,11 +96,13 @@ export function OverridePanel({ loadId, onClose }: { loadId: number; onClose: ()
     <aside style={{ border: "1px solid #ccc", borderRadius: 8, padding: 16, marginTop: 16 }}>
       <button onClick={onClose} style={{ float: "right" }}>×</button>
       <h3>Override load {loadId}</h3>
-      {chosen && (
+      {chosen ? (
         <p>
           Agent chose power unit {chosen.power_unit_id} — cost ${(chosen.cost_cents / 100).toFixed(2)}
           {chosen.deadhead_miles != null && `, ${chosen.deadhead_miles.toFixed(0)} empty miles`}
         </p>
+      ) : (
+        <p>No feasible driver found for this load.</p>
       )}
       <h4>Other feasible drivers</h4>
       {alternatives.length === 0 && <p>No other feasible drivers for this run.</p>}
