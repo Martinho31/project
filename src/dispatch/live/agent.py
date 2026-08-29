@@ -59,8 +59,20 @@ def run_live_cycle(
     notified_load_ids: list[int] = []
     notify_failed_load_ids: list[int] = []
     for assignment in committed:
-        load = session.get(Load, assignment.load_id)
-        power_unit = session.get(PowerUnit, assignment.power_unit_id)
+        # Explicit organization_id filters here (rather than a bare
+        # session.get by PK) are belt-and-suspenders, not load-bearing:
+        # `assignment` already came out of commit_covered_assignments'
+        # org-scoped query, so its load_id/power_unit_id are already known
+        # to belong to organization_id. Kept explicit anyway to match this
+        # file's otherwise-consistent scoping style.
+        load = session.scalars(
+            select(Load).where(Load.id == assignment.load_id, Load.organization_id == organization_id)
+        ).one()
+        power_unit = session.scalars(
+            select(PowerUnit).where(
+                PowerUnit.id == assignment.power_unit_id, PowerUnit.organization_id == organization_id
+            )
+        ).one()
         drivers = session.scalars(
             select(Driver).where(Driver.id.in_(power_unit.driver_ids), Driver.organization_id == organization_id)
         ).all()

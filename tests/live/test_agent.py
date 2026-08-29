@@ -44,14 +44,14 @@ def _make_power_unit(session, organization_id):
     return unit, driver
 
 
-def _make_load(session, organization_id, status=LoadStatus.NEW):
+def _make_load(session, organization_id, status=LoadStatus.NEW, equipment_type=EquipmentType.DRY_VAN):
     facility = Facility(organization_id=organization_id, name="Test", lat=44.9, lon=-93.2)
     session.add(facility)
     session.flush()
     load = Load(organization_id=organization_id, reference_number=f"L-{id(object())}", status=status, revenue_cents=150_000, created_at=NOW)
     session.add(load)
     session.flush()
-    session.add(LoadRequirement(organization_id=organization_id, load_id=load.id, equipment_type=EquipmentType.DRY_VAN, min_length_ft=53, max_weight_lb=44000, required_endorsements=[], team_required=False))
+    session.add(LoadRequirement(organization_id=organization_id, load_id=load.id, equipment_type=equipment_type, min_length_ft=53, max_weight_lb=44000, required_endorsements=[], team_required=False))
     session.add(Stop(organization_id=organization_id, load_id=load.id, sequence=1, stop_type=StopType.PICKUP, facility_id=facility.id, lat=44.9, lon=-93.2, appointment_type=AppointmentType.FCFS, window_start=NOW + timedelta(hours=1), window_end=NOW + timedelta(hours=3), service_time_minutes=60, weight_lb=10000))
     session.add(Stop(organization_id=organization_id, load_id=load.id, sequence=2, stop_type=StopType.DELIVERY, facility_id=facility.id, lat=44.9, lon=-93.2, appointment_type=AppointmentType.FCFS, window_start=NOW + timedelta(hours=5), window_end=NOW + timedelta(hours=7), service_time_minutes=60, weight_lb=10000))
     session.commit()
@@ -120,6 +120,15 @@ def test_run_live_cycle_never_commits_or_notifies_for_another_organization(sqlit
     driver_b.email = "b@example.com"
     sqlite_session.commit()
     load_a = _make_load(sqlite_session, org_a)
+    # A second org-A load that unit_a (DRY_VAN trailer) can never cover --
+    # org A's own solve leaves this genuinely uncovered, independent of org
+    # B entirely. This makes the *correct* expected uncovered_load_ids for
+    # org A a specific non-empty, org-A-only set ([load_a2.id]), rather than
+    # [] -- which was also the value you'd get if the internal build_demand
+    # call were scoped to a nonexistent or wrong organization_id. Without
+    # this second load, an org-scoping bug in that call couldn't be
+    # distinguished from correct behavior by this test.
+    load_a2 = _make_load(sqlite_session, org_a, equipment_type=EquipmentType.REEFER)
     load_b = _make_load(sqlite_session, org_b)
 
     with patch("dispatch.live.agent.send_assignment_email", return_value=True) as mock_send:
@@ -134,11 +143,10 @@ def test_run_live_cycle_never_commits_or_notifies_for_another_organization(sqlit
     assert result.committed_assignments[0].load_id == load_a.id
     mock_send.assert_called_once_with(["a@example.com"], load_a, result.committed_assignments[0])
 
-    # Org B's load is still uncovered (NEW) since it was never in org A's
-    # cycle at all -- but it must not leak into org A's uncovered_load_ids
-    # via run_live_cycle's own build_demand(organization_id=org_a) call.
-    # This exercises the organization_id scoping added in this function
-    # itself, not just the already-tested scoping inside run_dispatch_cycle.
-    assert result.uncovered_load_ids == []
+    # uncovered_load_ids must be exactly org A's own uncoverable load, not []
+    # and not org B's load -- this exercises the organization_id scoping in
+    # run_live_cycle's own build_demand(organization_id=org_a) call, not just
+    # the already-tested scoping inside run_dispatch_cycle.
+    assert result.uncovered_load_ids == [load_a2.id]
     sqlite_session.refresh(load_b)
     assert load_b.status == LoadStatus.NEW
