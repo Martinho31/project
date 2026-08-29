@@ -23,6 +23,8 @@ app = Flask(__name__)
 def handle_new_load():
     payload = request.get_json(silent=True) or {}
     record = payload.get("record") or {}
+    if not isinstance(record, dict):
+        record = {}
     organization_id = record.get("organization_id")
     if organization_id is None:
         return jsonify({"error": "payload.record.organization_id is required"}), 400

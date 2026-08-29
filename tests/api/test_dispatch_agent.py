@@ -27,3 +27,9 @@ def test_dispatch_agent_returns_400_for_a_payload_missing_organization_id():
     client = app.test_client()
     response = client.post("/api/dispatch_agent", json={"record": {"id": 7}})
     assert response.status_code == 400
+
+
+def test_dispatch_agent_returns_400_for_a_non_dict_record():
+    client = app.test_client()
+    response = client.post("/api/dispatch_agent", json={"record": "not-a-dict"})
+    assert response.status_code == 400
