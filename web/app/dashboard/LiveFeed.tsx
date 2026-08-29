@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import type { Assignment } from "@/lib/types";
+import { OverridePanel } from "./OverridePanel";
 
 export function LiveFeed({ initialAssignments }: { initialAssignments: Assignment[] }) {
   const [assignments, setAssignments] = useState(initialAssignments);
@@ -44,9 +45,7 @@ export function LiveFeed({ initialAssignments }: { initialAssignments: Assignmen
         ))}
       </ul>
       {overridingLoadId !== null && (
-        // OverridePanel is added in Task 18; imported lazily here to keep
-        // this task's diff focused on the feed itself.
-        <div id="override-panel-mount" data-load-id={overridingLoadId} />
+        <OverridePanel loadId={overridingLoadId} onClose={() => setOverridingLoadId(null)} />
       )}
     </section>
   );
