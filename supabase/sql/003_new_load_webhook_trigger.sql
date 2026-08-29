@@ -4,12 +4,19 @@
 -- trigger. Replace <DISPATCH_AGENT_URL> below with the real deployed URL,
 -- e.g. https://<your-python-project>.vercel.app/api/dispatch_agent — this
 -- is a per-environment value, not something to hardcode in this repo.
+-- Also replace <DISPATCH_WEBHOOK_SECRET> with the same value set as
+-- DISPATCH_WEBHOOK_SECRET on the api/ Vercel project's env vars —
+-- api/dispatch_agent.py is internet-reachable and state-mutating, and
+-- rejects every request (401) unless this Authorization header matches.
+-- Generate a random per-environment secret; do not reuse across environments.
 --
 -- Note: Alternatively, this can be configured through the Supabase dashboard's
--- Database > Webhooks UI (Table: `loads`, Event: `Insert`, target: the same URL)
--- instead of hand-written SQL — both produce the same underlying trigger; this
--- script exists so the setup is reproducible/reviewable in version control
--- rather than only living in dashboard clicks.
+-- Database > Webhooks UI (Table: `loads`, Event: `Insert`, target: the same URL,
+-- with an Authorization: Bearer <DISPATCH_WEBHOOK_SECRET> header added under
+-- the webhook's HTTP Headers section) instead of hand-written SQL — both
+-- produce the same underlying trigger; this script exists so the setup is
+-- reproducible/reviewable in version control rather than only living in
+-- dashboard clicks.
 
 create extension if not exists pg_net;
 
@@ -22,7 +29,10 @@ begin
   perform net.http_post(
     url := '<DISPATCH_AGENT_URL>',
     body := jsonb_build_object('record', jsonb_build_object('id', new.id, 'organization_id', new.organization_id)),
-    headers := jsonb_build_object('Content-Type', 'application/json')
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'Authorization', 'Bearer <DISPATCH_WEBHOOK_SECRET>'
+    )
   );
   return new;
 end;
