@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import type { Load } from "@/lib/types";
+import { OverridePanel } from "./OverridePanel";
 
 const STALE_MINUTES = 10; // matches api/dispatch_sweep.py's 5-minute cron — two missed sweeps
 
@@ -15,6 +16,7 @@ export function ExceptionsPanel({
 }) {
   const [exceptions, setExceptions] = useState(initialExceptions);
   const [evaluatedLoadIds, setEvaluatedLoadIds] = useState(new Set(initialEvaluatedLoadIds));
+  const [overridingLoadId, setOverridingLoadId] = useState<number | null>(null);
 
   useEffect(() => {
     const supabase = createClient();
@@ -77,10 +79,16 @@ export function ExceptionsPanel({
                 : neverEvaluated
                 ? "waiting for the next run"
                 : "no feasible driver"}
+              <button onClick={() => setOverridingLoadId(load.id)} style={{ marginLeft: 12 }}>
+                Resolve
+              </button>
             </li>
           );
         })}
       </ul>
+      {overridingLoadId !== null && (
+        <OverridePanel loadId={overridingLoadId} onClose={() => setOverridingLoadId(null)} />
+      )}
     </section>
   );
 }
