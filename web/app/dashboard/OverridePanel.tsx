@@ -15,7 +15,7 @@ export function OverridePanel({ loadId, onClose }: { loadId: number; onClose: ()
   const [chosen, setChosen] = useState<DecisionRow | null>(null);
   const [alternatives, setAlternatives] = useState<DecisionRow[]>([]);
   const [reason, setReason] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingId, setSubmittingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -34,32 +34,37 @@ export function OverridePanel({ loadId, onClose }: { loadId: number; onClose: ()
   }, [loadId]);
 
   async function handleAssign(decision: DecisionRow) {
-    setSubmitting(true);
+    setSubmittingId(decision.id);
     setError(null);
-    const supabase = createClient();
-    const { data: { session } } = await supabase.auth.getSession();
+    try {
+      const supabase = createClient();
+      const { data: { session } } = await supabase.auth.getSession();
 
-    const response = await fetch(process.env.NEXT_PUBLIC_DISPATCH_OVERRIDE_URL!, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session?.access_token}`,
-      },
-      body: JSON.stringify({
-        run_id: decision.run_id,
-        load_id: loadId,
-        decision_id: decision.id,
-        reason: reason || undefined,
-      }),
-    });
+      const response = await fetch(process.env.NEXT_PUBLIC_DISPATCH_OVERRIDE_URL!, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session?.access_token}`,
+        },
+        body: JSON.stringify({
+          run_id: decision.run_id,
+          load_id: loadId,
+          decision_id: decision.id,
+          reason: reason || undefined,
+        }),
+      });
 
-    setSubmitting(false);
-    if (!response.ok) {
-      const body = await response.json();
-      setError(body.error ?? "Override failed");
-      return;
+      if (!response.ok) {
+        const body = await response.json();
+        setError(body.error ?? "Override failed");
+        return;
+      }
+      onClose();
+    } catch {
+      setError("Network error — try again");
+    } finally {
+      setSubmittingId(null);
     }
-    onClose();
   }
 
   return (
@@ -78,7 +83,11 @@ export function OverridePanel({ loadId, onClose }: { loadId: number; onClose: ()
         {alternatives.map((alt) => (
           <li key={alt.id} style={{ padding: "6px 0" }}>
             Power unit {alt.power_unit_id} — ${(alt.cost_cents / 100).toFixed(2)}
-            <button onClick={() => handleAssign(alt)} disabled={submitting} style={{ marginLeft: 8 }}>
+            <button
+              onClick={() => handleAssign(alt)}
+              disabled={submittingId === alt.id}
+              style={{ marginLeft: 8 }}
+            >
               Assign
             </button>
           </li>

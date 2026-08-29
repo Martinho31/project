@@ -2,7 +2,6 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { OverridePanel } from "./OverridePanel";
 
-const mockThen = vi.fn();
 vi.mock("@/lib/supabase/client", () => ({
   createClient: () => ({
     from: () => ({
@@ -49,6 +48,7 @@ describe("OverridePanel", () => {
     const [, requestInit] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     const body = JSON.parse(requestInit.body as string);
     expect(body).toMatchObject({ run_id: 10, load_id: 1, decision_id: 2, reason: "closer driver" });
+    expect(requestInit.headers).toMatchObject({ Authorization: "Bearer test-token" });
   });
 
   it("submits an override with no reason when the field is left blank", async () => {
@@ -73,5 +73,19 @@ describe("OverridePanel", () => {
 
     await waitFor(() => expect(screen.getByText("decision is not feasible")).toBeInTheDocument());
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows a network error and re-enables the button when fetch rejects", async () => {
+    global.fetch = vi.fn().mockRejectedValue(new Error("network error"));
+    const onClose = vi.fn();
+    render(<OverridePanel loadId={1} onClose={onClose} />);
+    await waitFor(() => screen.getByText(/Power unit 101/));
+
+    const assignButton = screen.getAllByText("Assign")[0];
+    fireEvent.click(assignButton);
+
+    await waitFor(() => expect(screen.getByText("Network error — try again")).toBeInTheDocument());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(assignButton).not.toBeDisabled();
   });
 });
