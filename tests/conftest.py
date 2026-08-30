@@ -76,3 +76,31 @@ def make_organization(sqlite_session):
 @pytest.fixture()
 def org_id(make_organization):
     return make_organization("Test Org")
+
+
+@pytest.fixture()
+def sqlite_session_factory():
+    """Like sqlite_session, but yields a session_factory (sessionmaker) instead
+    of one open session — for code under test that opens its own session per
+    organization, mirroring shadow/runner.py's pattern."""
+    for table in Base.metadata.tables.values():
+        for column in table.columns:
+            if isinstance(column.type, (ARRAY, JSONB)):
+                column.type = JSON()
+            elif isinstance(column.type, DateTime) and column.type.timezone:
+                column.type = _UTCDateTime()
+
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    yield sessionmaker(bind=engine, future=True)
+
+
+@pytest.fixture()
+def make_organization_via_factory(sqlite_session_factory):
+    def _make(name: str) -> int:
+        with sqlite_session_factory() as session:
+            org = Organization(name=name, created_at=datetime.now(timezone.utc))
+            session.add(org)
+            session.commit()
+            return org.id
+    return _make

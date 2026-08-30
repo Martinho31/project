@@ -16,6 +16,7 @@ from dispatch.db.models.enums import (
     LoadStatus,
     SleeperSplitState,
     StopType,
+    TriggerReason,
 )
 from dispatch.db.models.hos import HosClock
 from dispatch.db.models.loads import Load, LoadRequirement, Stop
@@ -248,3 +249,33 @@ def test_reference_and_telemetry_tables_round_trip(sqlite_session, org_id):
     assert sqlite_session.query(FacilityDwellStats).count() == 1
     assert sqlite_session.query(MarketValue).count() == 1
     assert sqlite_session.query(Position).count() == 1
+
+
+def test_driver_email_and_dispatch_run_trigger_reason_and_assignment_override_reason_round_trip(sqlite_session, org_id):
+    now = datetime.now(timezone.utc)
+    driver = Driver(
+        organization_id=org_id, cdl_number="CDL-EMAIL-1", domicile_lat=0, domicile_lon=0,
+        pay_type=DriverPayType.PER_MILE, pay_rate_cents=60, target_weekly_miles=2500,
+        email="driver@example.com",
+    )
+    sqlite_session.add(driver)
+    sqlite_session.commit()
+    assert driver.email == "driver@example.com"
+
+    run = DispatchRun(
+        organization_id=org_id, ran_at=now, horizon_end=now, n_units=0, n_loads=0,
+        solver_ms=0, total_cost_cents=0, mode=DispatchRunMode.AUTO, trigger_reason=TriggerReason.BACKLOG_SWEEP,
+    )
+    sqlite_session.add(run)
+    sqlite_session.commit()
+    assert run.trigger_reason == TriggerReason.BACKLOG_SWEEP
+
+    assignment = Assignment(
+        organization_id=org_id, load_id=1, power_unit_id=1, state=AssignmentState.SUPERSEDED,
+        planned_cost_cents=100, created_by="DISPATCHER:test-user", created_at=now,
+        override_reason="driver requested this lane",
+    )
+    sqlite_session.add(assignment)
+    sqlite_session.commit()
+    assert assignment.state == AssignmentState.SUPERSEDED
+    assert assignment.override_reason == "driver requested this lane"

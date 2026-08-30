@@ -10,7 +10,7 @@ from dispatch.db.models.audit import DispatchDecision, DispatchRun
 from dispatch.db.models.assignments import Assignment
 from dispatch.db.models.enums import (
     AppointmentType, AssignmentState, DispatchRunMode, DriverPayType, DriverStatus,
-    DutyStatus, EquipmentType, LoadStatus, SleeperSplitState, StopType,
+    DutyStatus, EquipmentType, LoadStatus, SleeperSplitState, StopType, TriggerReason,
 )
 from dispatch.db.models.hos import HosClock
 from dispatch.db.models.loads import Load, LoadRequirement, Stop
@@ -128,3 +128,28 @@ def test_run_dispatch_cycle_never_creates_assignments_or_decisions_for_another_o
     assert len(assignments_a) == 1
     assignments_b = sqlite_session.query(Assignment).filter_by(organization_id=org_b).all()
     assert assignments_b == []
+
+
+def test_run_dispatch_cycle_records_the_given_trigger_reason(sqlite_session, org_id):
+    unit = _make_power_unit(sqlite_session, org_id, 44.98, -93.27)
+    load = _make_load(sqlite_session, org_id, 44.98, -93.27)
+    sqlite_session.commit()
+
+    result = run_dispatch_cycle(
+        sqlite_session, org_id, StubRouteProvider(), now=NOW, horizon_hours=12,
+        trigger_reason=TriggerReason.BACKLOG_SWEEP,
+    )
+
+    run = sqlite_session.get(DispatchRun, result.run_id)
+    assert run.trigger_reason == TriggerReason.BACKLOG_SWEEP
+
+
+def test_run_dispatch_cycle_defaults_trigger_reason_to_new_load(sqlite_session, org_id):
+    unit = _make_power_unit(sqlite_session, org_id, 44.98, -93.27)
+    load = _make_load(sqlite_session, org_id, 44.98, -93.27)
+    sqlite_session.commit()
+
+    result = run_dispatch_cycle(sqlite_session, org_id, StubRouteProvider(), now=NOW, horizon_hours=12)
+
+    run = sqlite_session.get(DispatchRun, result.run_id)
+    assert run.trigger_reason == TriggerReason.NEW_LOAD

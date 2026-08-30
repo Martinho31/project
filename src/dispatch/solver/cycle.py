@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from dispatch.cost.config import CostWeights
 from dispatch.db.models.assignments import Assignment
 from dispatch.db.models.audit import DispatchDecision, DispatchRun
-from dispatch.db.models.enums import AssignmentState, DispatchRunMode
+from dispatch.db.models.enums import AssignmentState, DispatchRunMode, TriggerReason
 from dispatch.routing.provider import RouteProvider
 from dispatch.solver.demand import build_demand
 from dispatch.solver.feasibility import build_internal_trip_stops
@@ -47,6 +47,7 @@ def run_dispatch_cycle(
     home_time_hard_cutoff_hours: int = 24,
     mode: DispatchRunMode = DispatchRunMode.SHADOW,
     max_workers: int = 1,
+    trigger_reason: TriggerReason = TriggerReason.NEW_LOAD,
 ) -> CycleResult:
     weights = weights or CostWeights()
     horizon_end = now + timedelta(hours=horizon_hours)
@@ -83,6 +84,7 @@ def run_dispatch_cycle(
     run = DispatchRun(
         organization_id=organization_id, ran_at=now, horizon_end=horizon_end, n_units=len(supply_units),
         n_loads=len(demand_loads), solver_ms=solver_ms, total_cost_cents=result.total_cost_cents, mode=mode,
+        trigger_reason=trigger_reason,
     )
     session.add(run)
     session.flush()
