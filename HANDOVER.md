@@ -1,5 +1,46 @@
 # Handover notes
 
+**UPDATE 6 (2026-08-30): fully implemented and reviewed; PR is blocked on
+interactive GitHub auth — read this first.** Everything in UPDATE 5 below
+still applies (all 19 tasks done). Since UPDATE 5 was written, a final
+whole-branch review found 3 Critical + 7 Important integration-level defects
+invisible to per-task review (no CORS on the override endpoint; two
+unauthenticated internet-reachable write endpoints; a race condition letting
+duplicate `TENTATIVE`/`COMMITTED` `Assignment` rows accumulate, already
+latent via the pre-existing `shadow/runner.py::run_forever`). **All 10 were
+fixed in one fix wave and independently re-verified clean** — 7 new commits,
+test count grew from 172→182 (Python) and 5→7 (frontend). Every fix and the
+controller's ruling on each is in `git log` on this branch (SDD workspace
+already deleted; git history is the record now).
+
+The user chose **push + PR** (option 2 of `superpowers:finishing-a-development-branch`).
+Both suites were re-verified green on the current tree first. Blocked on:
+1. **No git remote existed at all.** User provided
+   `https://github.com/Martinho31/project.git`; `origin` has been added.
+2. **No `gh` CLI.** Installed via `winget install --id GitHub.cli -e --source winget`
+   (had to pin `--source winget`; the default `msstore` source failed on a
+   cert error). Installed at `C:\Program Files\GitHub CLI\gh.exe` — not yet
+   on this session's `PATH`, use the full path.
+3. **`gh auth login` is required and is interactive** (browser-based) — a
+   non-interactive session can't complete it. **Waiting on the user** to run
+   it themselves (they can use Claude Code's `!` prefix to run it in-session):
+   `"/c/Program Files/GitHub CLI/gh.exe" auth login` — accept the offer to
+   set up git credential integration, since that's what unblocks step 4.
+4. **`git push -u origin master` hung and timed out** (60s) — Git Credential
+   Manager (`credential.helper = manager-core`) tried to pop an interactive
+   browser/GUI prompt this session can't answer. Once step 3 completes (and
+   its credential-helper setup is accepted), retry: `git push -u origin master`,
+   then `git push -u origin worktree-dispatcher-ui`, then create the PR
+   (`gh pr create --title ... --body ... --base master --head worktree-dispatcher-ui`,
+   or however the resuming session prefers).
+
+**To resume:** confirm `gh auth status` shows logged in, then retry the two
+pushes above and create the PR. If a fresh session picks this up, everything
+else needed is in UPDATE 5 below and in `git log` — no other planning
+artifacts remain (SDD ledger was deleted once the final review passed).
+
+---
+
 **UPDATE 5 (2026-08-29): dispatcher UI is DONE — read this first.** All 19
 tasks of `docs/superpowers/plans/2026-08-29-dispatcher-ui-implementation.md`
 are complete, reviewed, and committed (this supersedes UPDATE 4 below, which
